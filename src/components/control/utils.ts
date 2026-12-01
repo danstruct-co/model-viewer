@@ -5,7 +5,8 @@ export function getCoreModels(scene: Object3D, coreNodeFinder: CoreNodeFinder) {
   return getModels(scene, coreNodeFinder)
     .flat()
     .filter((child) => coreNodeFinder.find(child))
-    .toSorted((child0, child1) => {
+    // filter 가 이미 새 배열이라 sort 로 충분 — toSorted 는 크롬 110부터라 구형 브라우저에서 캐릭터 표시가 통째로 실패했다 (2026-12-01 제보, 크롬 106)
+    .sort((child0, child1) => {
       const child0Value = coreNodeFinder.hasDefaultCoreNode(child0) ? -1 : 1;
       const child1Value = coreNodeFinder.hasDefaultCoreNode(child1) ? -1 : 1;
 
