@@ -81,7 +81,7 @@ export default class AnimationControl {
     this.originalBoneQuaternions.clear()
     this.setTimeScale(this.currentTimescale)
     this.setTime(0)
-    // 멈춘 채여도 액션은 켜 둔다(paused) — 안 켜면 믹서가 새 클립을 안 써서 옛 클립 자세로 남는다
+    // 멈춘 채여도 액션은 켜 둔다(paused) — 안 켜면 믹서가 새 클립을 안 써서 뼈가 쉬는 자세로 돌아간다
     this.actions[0].play()
     if (playing) this.play()
     else this.pause()

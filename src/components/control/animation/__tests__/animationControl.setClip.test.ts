@@ -12,10 +12,10 @@ function scene() {
   return { root, hips }
 }
 
-/** Hips 를 y 축으로 angle 만큼(끝 프레임) 돌리는 duration 초 클립 */
-function turn(angle: number, duration: number) {
-  const q = new Quaternion().setFromAxisAngle({ x: 0, y: 1, z: 0 } as never, angle)
-  return new AnimationClip('motion', duration, [new QuaternionKeyframeTrack('Hips.quaternion', [0, duration], [0, 0, 0, 1, ...q.toArray()])])
+/** Hips 를 y 축으로 from(0 프레임) → angle(끝 프레임) 돌리는 duration 초 클립 */
+function turn(angle: number, duration: number, from = 0) {
+  const y = (a: number) => new Quaternion().setFromAxisAngle({ x: 0, y: 1, z: 0 } as never, a).toArray()
+  return new AnimationClip('motion', duration, [new QuaternionKeyframeTrack('Hips.quaternion', [0, duration], [...y(from), ...y(angle)])])
 }
 
 function control(root: Group, clip: AnimationClip | null, autoplay = true) {
@@ -53,12 +53,12 @@ describe('AnimationControl.setClip', () => {
     paused.mixer.update(1)
     paused.control.pause()
     expect(yAngle(still.hips)).toBeCloseTo(0.5, 5)
-    paused.control.setClip(turn(-1, 4), still.root)
+    // 새 클립 0 프레임이 0.7 — 쉬는 자세(0)·옛 클립 자세(0.5)와 갈라야 액션을 안 켜는 회귀가 잡힌다(파트라슈 14 리뷰)
+    paused.control.setClip(turn(-1, 4, 0.7), still.root)
     paused.mixer.update(1)
     expect(paused.control.state).toBe('pause')
     expect(paused.control.currentTime).toBe(0)
-    // 옛 클립 자세가 아니라 새 클립 0 프레임 자세
-    expect(yAngle(still.hips)).toBeCloseTo(0, 5)
+    expect(yAngle(still.hips)).toBeCloseTo(0.7, 5)
   })
 
   it('배속을 그대로 이어 간다', () => {
