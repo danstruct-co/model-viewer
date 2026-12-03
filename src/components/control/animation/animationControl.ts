@@ -1,4 +1,4 @@
-import { AnimationAction, Quaternion } from 'three'
+import { AnimationAction, AnimationClip, AnimationMixer, Quaternion, type Object3D } from 'three'
 import { AnimationParams, State, type Range } from './types'
 
 export default class AnimationControl {
@@ -9,6 +9,7 @@ export default class AnimationControl {
   state: State = 'stop'
   autoplay?: boolean
   private currentTimescale: number = 1
+  private readonly mixer: AnimationMixer
   private boneRotationOffsets: Map<string, Quaternion> = new Map()
   private originalBoneQuaternions: Map<string, Quaternion> = new Map()
 
@@ -19,6 +20,7 @@ export default class AnimationControl {
   onTimeScaleUpdate?: (value: number) => void
 
   constructor({ actions, mixer, option }: AnimationParams) {
+    this.mixer = mixer
     this.actions = Array.from(Object.values(actions).filter((action) => !!action)) as AnimationAction[]
     this.actions = this.actions.length ? this.actions.slice(0, this.actions[0].getRoot().children.length) : []
     this.duration = this.actions.length ? this.actions[0].getClip().duration ?? 0 : 0
@@ -59,6 +61,30 @@ export default class AnimationControl {
 
     this.setTime(this.min)
     this.setState('stop')
+  }
+
+  /** 무대(메시·재질)는 그대로 두고 클립만 갈아끼운다 — root = 트랙 이름(뼈 이름)을 찾을 장면 뿌리.
+   *  재생 중(또는 autoplay)이면 처음부터 계속 재생, 멈춰 있었으면 0 에서 멈춘 채. 배속은 이어 가고 구간은 새 클립 전체.
+   *  옛 액션·클립은 믹서 캐시에서 뺀다(여러 번 갈아끼워도 안 쌓인다).
+   *  c-90: 스튜디오 오토 리깅이 모션마다 캐릭터 전체를 GLB 로 다시 굽고 뷰어가 새 무대로 다시 읽어 셰이더를 다시 컴파일해
+   *  모션을 고를 때마다 234ms+142ms 멈췄다(c-89 QA 트레이스, 2026-12-01) */
+  setClip(clip: AnimationClip, root: Object3D) {
+    const playing = this.state === 'play' || (this.autoplay && !this.actions.length)
+    this.actions.forEach((action) => {
+      action.stop()
+      this.mixer.uncacheAction(action.getClip(), action.getRoot())
+      this.mixer.uncacheClip(action.getClip())
+    })
+    this.actions = [this.mixer.clipAction(clip, root)]
+    this.duration = clip.duration
+    this.setRange(undefined)
+    this.originalBoneQuaternions.clear()
+    this.setTimeScale(this.currentTimescale)
+    this.setTime(0)
+    // 멈춘 채여도 액션은 켜 둔다(paused) — 안 켜면 믹서가 새 클립을 안 써서 뼈가 쉬는 자세로 돌아간다
+    this.actions[0].play()
+    if (playing) this.play()
+    else this.pause()
   }
 
   setRange(range: Range | undefined) {
