@@ -176,9 +176,11 @@ const ModelViewer = React.forwardRef<HTMLCanvasElement, ModelViewerProps>(
 
       useFrame(() => {
         if (defaultScene.environment) envSeenRef.current = defaultScene.environment
+        // 애니메이션 먼저 — 구간 루프가 감을 때 포즈를 다시 적용하므로(animationControl.updateOnFrame), 믹서 뒤에 얹는 IK 홀드·루트 편집(model)과
+        // 포즈를 따라가는 카메라는 그 뒤에 와야 감는 프레임에서도 빠지지 않는다 (c-109 2026-12-07)
+        animationControlRef.current?.updateOnFrame()
         modelControlRef.current?.updateOnFrame()
         cameraControlRef.current?.updateOnFrame()
-        animationControlRef.current?.updateOnFrame()
       })
 
       // 관절 구 피킹 옵트인 (2026-09-08): 스켈레톤 헬퍼가 켜진 동안 호버 = 구 2배 + 커서,
