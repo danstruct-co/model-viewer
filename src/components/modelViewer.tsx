@@ -19,6 +19,7 @@ import {
   type WebGLRenderer,
 } from 'three'
 import AnimationControl from './control/animation/animationControl'
+import { updateControlsOnFrame } from './control/updateControlsOnFrame'
 import { OrbitControls as OrbitControlsImpl, Sky as SkyImpl } from 'three-stdlib'
 import CameraControl from './control/camera/cameraControl'
 import ModelControl from './control/model/modelControl'
@@ -176,9 +177,8 @@ const ModelViewer = React.forwardRef<HTMLCanvasElement, ModelViewerProps>(
 
       useFrame(() => {
         if (defaultScene.environment) envSeenRef.current = defaultScene.environment
-        modelControlRef.current?.updateOnFrame()
-        cameraControlRef.current?.updateOnFrame()
-        animationControlRef.current?.updateOnFrame()
+        // 애니메이션 먼저 → model·카메라 (순서 이유와 테스트는 updateControlsOnFrame)
+        updateControlsOnFrame({ animation: animationControlRef.current, model: modelControlRef.current, camera: cameraControlRef.current })
       })
 
       // 관절 구 피킹 옵트인 (2026-09-08): 스켈레톤 헬퍼가 켜진 동안 호버 = 구 2배 + 커서,

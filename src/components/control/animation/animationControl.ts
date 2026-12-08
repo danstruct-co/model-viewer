@@ -156,7 +156,14 @@ export default class AnimationControl {
     // 구간 끝이 클립 끝에 붙으면 액션 자체 루프(LoopRepeat)가 0 으로 감아 max 초과가 안 잡힌다 (스튜디오 구간 루프, 종원 2026-10-01).
     // range 미지정이면 min = 0 이라 기존 동작 그대로
     if (this.currentTime > this.max || this.currentTime < this.min) {
-      this.setTime(this.min)
+      // 끝을 넘은 만큼 시작에서 이어 간다 — 시작에 딱 붙이면 넘은 시간이 버려져 감는 걸음이 짧다. 구간 앞(min 미만)은 시작으로
+      const span = this.max - this.min
+      const over = this.currentTime - this.max
+      this.setTime(over > 0 && span > 0 ? this.min + (over % span) : this.min)
+      // 뷰어는 mixer.update(포즈 적용) 다음에 이걸 부른다 → 이 프레임 포즈는 이미 구간 밖 시각으로 적용돼 있다. 감은 시각으로 다시 적용한다.
+      // 안 하면 구간 밖(루프가 안 닿은 원본 꼬리) 포즈가 한 프레임 그려졌다 — 부상상반 120fps 원본은 길이 17.6583초인데 구간 끝은
+      // 60fps 프레임 17.65초라 60Hz 재생에서 그 한 프레임 43° 튐, Festival 13° (스튜디오 루프 만들기 c-109, 2026-12-07)
+      this.actions[0].getMixer().update(0)
       this.play()
       this.onLoop?.()
     }
