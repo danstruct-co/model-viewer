@@ -5,21 +5,10 @@ import { AxisGizmoViewport } from './axisGizmoViewport'
 import SharedSoftShadows from './sharedSoftShadows'
 import { Canvas, useFrame, useLoader, useThree } from '@react-three/fiber'
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import type { State } from './control/animation/types'
-import {
-  Color,
-  MeshStandardMaterial,
-  PCFSoftShadowMap,
-  Raycaster,
-  Vector2,
-  Vector3,
-  type Material,
-  type Object3D,
-  type Texture,
-  type WebGLRenderer,
-} from 'three'
+import { Color, MeshStandardMaterial, PCFSoftShadowMap, Vector3, type Material, type Object3D, type Texture, type WebGLRenderer } from 'three'
 import AnimationControl from './control/animation/animationControl'
 import { updateControlsOnFrame } from './control/updateControlsOnFrame'
+import { attachSkeletonPointer } from './control/model/skeletonPointer'
 import { OrbitControls as OrbitControlsImpl, Sky as SkyImpl } from 'three-stdlib'
 import CameraControl from './control/camera/cameraControl'
 import ModelControl from './control/model/modelControl'
@@ -181,169 +170,22 @@ const ModelViewer = React.forwardRef<HTMLCanvasElement, ModelViewerProps>(
         updateControlsOnFrame({ animation: animationControlRef.current, model: modelControlRef.current, camera: cameraControlRef.current })
       })
 
-      // 관절 구 피킹 옵트인 (2026-09-08): 스켈레톤 헬퍼가 켜진 동안 호버 = 구 2배 + 커서,
-      // 클릭(드래그와 구분 — 이동 5px 미만) = onJointPick(본명). 헬퍼 꺼짐이면 자동 무동작.
-      // 선택 관절 기즈모 (종원 2026-09-15 이동·회전 공통): 호버 = 핸들 굵고 밝게, 좌드래그 = 이동(축·가운데 흰 원 → IK 타겟) /
-      // 회전(링·트랙볼 → 선택 관절). 픽·드래그 계산은 뷰어 헬퍼가 화면 px 로
-      useEffect(() => {
-        // 관절 피킹/호버 콜백은 위 onJointPickRef·onJointHoverRef(라이브)로 읽는다 (종원 2026-09-10).
-        // 등록 자체를 콜백 유무로 막지 않는다 — deps 가 [] 라 마운트 시점 값으로 막으면 나중에 콜백을 붙인
-        // 소비자는 리스너가 영영 안 붙고 에러도 안 난다(url 이 안 바뀌면 재마운트도 없다). 대신 각 핸들러
-        // 선두에서 ref 를 보고 빠진다 (파트라슈 리뷰 2026-09-17)
-        const dom = gl.domElement
-        const raycaster = new Raycaster()
-        const pointer = new Vector2()
-        // 기즈모는 화면 px 로 픽·드래그를 잰다 (종원 2026-09-14) — 캔버스 기준 포인터·크기
-        const pointerPx = new Vector2()
-        const viewport = new Vector2()
-        let dragging = false
-        let downX = 0
-        let downY = 0
-
-        const setRay = (e: MouseEvent) => {
-          const rect = dom.getBoundingClientRect()
-          pointer.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1)
-          pointerPx.set(e.clientX - rect.left, e.clientY - rect.top)
-          viewport.set(rect.width, rect.height)
-          raycaster.setFromCamera(pointer, defaultCamera)
-        }
-
-        const onMove = (e: PointerEvent) => {
-          const model = modelControlRef.current
-          if (!model) return
-          if (!model.skeletonPickEnabled && !model.skeletonRootEditing) {
-            // 피킹 게이트 꺼짐 (종원 2026-09-09 모션 편집 모드) — 호버/커서 정리, 진행 중 드래그 중단.
-            // 루트 편집은 관절 피킹 없이 루트 기즈모만 (종원 2026-09-15)
-            if (dragging) {
-              dragging = false
-              model.endSkeletonGizmoDrag()
-              if (orbitControlRef.current) orbitControlRef.current.enabled = true
-            }
-            model.setSkeletonJointHover(null)
-            model.setSkeletonGizmoHover(null)
-            onJointHoverRef.current?.(null, 0, 0)
-            dom.style.cursor = ''
-            return
-          }
-          setRay(e)
-          if (dragging) {
-            // 기즈모 드래그 중 — 이동은 IK 타겟(설정 즉시 updateOnFrame 의 CCD 홀드가 추종), 회전은 선택 관절에 바로 반영
-            model.dragSkeletonGizmo(raycaster, pointerPx)
-            if (model.skeletonRootEditing) {
-              const root = model.getSkeletonRootTransform()
-              if (root) onRootTransformChangeRef.current?.(root) // 패널 값 실시간 표시
-            }
-            return
-          }
-          const handle = model.pickSkeletonGizmoHandle(raycaster, pointerPx, viewport)
-          model.setSkeletonGizmoHover(handle)
-          if (handle !== null) {
-            model.setSkeletonJointHover(null)
-            onJointHoverRef.current?.(null, 0, 0)
-            dom.style.cursor = 'pointer'
-            return
-          }
-          if (!model.skeletonPickEnabled) {
-            dom.style.cursor = '' // 루트 편집 — 관절 호버 없음
-            return
-          }
-          const hit = model.pickSkeletonJoint(raycaster)
-          model.setSkeletonJointHover(hit?.index ?? null)
-          // 잠금 관절도 호버 확대·이름 툴팁은 뜬다(종원 2026-09-10) — 커서 pointer 는 선택 가능(비잠금)만
-          onJointHoverRef.current?.(hit ? { name: hit.name, locked: hit.locked } : null, e.clientX, e.clientY)
-          dom.style.cursor = hit && !hit.locked ? 'pointer' : ''
-        }
-        const onDown = (e: PointerEvent) => {
-          downX = e.clientX
-          downY = e.clientY
-          const model = modelControlRef.current
-          if (!model || e.button !== 0 || (!model.skeletonPickEnabled && !model.skeletonRootEditing)) return
-          // IK 드래그는 일시정지(또는 무애니 T포즈)에서만 — 재생 중엔 mixer 와 싸운다 (종원 2026-09-08).
-          // 위치 편집 원점은 재생 중에도 편집 가능(holdRootEdit), 캐릭터(hips)는 잡는 순간 재생을 멈춘다 — 믹서가 매 프레임 hips 를
-          // 다시 써 드래그 미리보기를 덮는다 (종원 2026-09-15)
-          const anim = animationControlRef.current
-          const playing = !!anim && anim.actions.length > 0 && anim.state === 'play'
-          if (!model.skeletonRootEditing && playing) return
-          setRay(e)
-          const handle = model.pickSkeletonGizmoHandle(raycaster, pointerPx, viewport)
-          if (handle === null) return
-          if (playing && model.skeletonRootEditing && model.skeletonPositionTarget === 'character') anim?.pause()
-          if (!model.beginSkeletonGizmoDrag(handle, raycaster, pointerPx, viewport)) return
-          // 기즈모 드래그 시작 — 카메라 회전 잠금 + 포인터 캡처
-          dragging = true
-          if (orbitControlRef.current) orbitControlRef.current.enabled = false
-          dom.setPointerCapture(e.pointerId)
-        }
-        const onUp = (e: PointerEvent) => {
-          if (dragging) {
-            dragging = false
-            if (orbitControlRef.current) orbitControlRef.current.enabled = true
-            if (dom.hasPointerCapture(e.pointerId)) dom.releasePointerCapture(e.pointerId)
-            // 이동은 저장 타겟을 도달 위치로 클램프 — 제약으로 못 간 raw 타겟이 남아 이후 루트 변경 시
-            // 그 위치로 튀는 것 방지 (종원 2026-09-10)
-            modelControlRef.current?.endSkeletonGizmoDrag()
-            if (modelControlRef.current?.skeletonRootEditing) {
-              // 루트 편집 — 마지막 값 알림 (관절 기즈모 조작 단계와 무관, 종원 2026-09-15)
-              const root = modelControlRef.current.getSkeletonRootTransform()
-              if (root) onRootTransformChangeRef.current?.(root)
-              onPositionEditDragEndRef.current?.() // 캐릭터 대상은 스튜디오가 이때 모든 프레임에 굽는다 (종원 2026-09-15)
-              return
-            }
-            // 드래그 종료 알림 — 선택 관절 위치(이동은 클램프된 도달 위치). 스튜디오 기즈모 조작 되돌리기 단계 (종원 2026-09-14)
-            const joint = modelControlRef.current?.getSkeletonTargetWorldPosition(new Vector3())
-            if (joint) onJointDragEndRef.current?.(joint)
-            return // 드래그 종료 — 관절 클릭 아님
-          }
-          if (e.button !== 0) return // 우클릭(IK 루트 지정)은 선택 트리거 금지 — contextmenu 가 처리 (종원 2026-09-10)
-          if (Math.hypot(e.clientX - downX, e.clientY - downY) >= 5) return
-          if (!modelControlRef.current?.skeletonPickEnabled) return
-          setRay(e)
-          const hit = modelControlRef.current?.pickSkeletonJoint(raycaster)
-          if (hit && !hit.locked) onJointPickRef.current?.(hit.name) // 잠금 관절은 선택 불가(호버 툴팁만)
-        }
-        // 캔버스 벗어나면 호버 확대·이름 툴팁 정리 (종원 2026-09-10)
-        const onLeave = () => {
-          modelControlRef.current?.setSkeletonJointHover(null)
-          modelControlRef.current?.setSkeletonGizmoHover(null)
-          onJointHoverRef.current?.(null, 0, 0)
-          dom.style.cursor = ''
-        }
-        // 우클릭 = 맞은 관절이 선택 관절의 조상이면 IK 루트 지정 (종원 2026-09-10).
-        // 조상 여부·유효성은 스튜디오(onJointRightPick)가 판정 — 뷰어는 맞은 본명만 전달
-        const onContext = (e: MouseEvent) => {
-          const model = modelControlRef.current
-          if (!model || !model.skeletonPickEnabled) return
-          e.preventDefault() // 편집 중 브라우저 컨텍스트 메뉴 억제
-          setRay(e)
-          const hit = model.pickSkeletonJoint(raycaster)
-          if (hit) onJointRightPickRef.current?.(hit.name)
-        }
-        dom.addEventListener('pointermove', onMove)
-        dom.addEventListener('pointerdown', onDown)
-        dom.addEventListener('pointerup', onUp)
-        dom.addEventListener('pointerleave', onLeave)
-        dom.addEventListener('contextmenu', onContext)
-        // 재생 재개 = IK 타겟 해제 (홀드 포즈는 mixer 원 포즈로 복귀) — 종원 2026-09-08
-        const onAnimationState = (state: State) => {
-          if (state === 'play') {
-            dragging = false // 기즈모 드래그 상태는 clearSkeletonIK 가 정리 (종원 2026-09-14)
-            if (orbitControlRef.current) orbitControlRef.current.enabled = true
-            modelControlRef.current?.clearSkeletonIK()
-          }
-        }
-        const animationControl = animationControlRef.current
-        animationControl?.addStateChangeListener(onAnimationState)
-        return () => {
-          dom.removeEventListener('pointermove', onMove)
-          dom.removeEventListener('pointerdown', onDown)
-          dom.removeEventListener('pointerup', onUp)
-          dom.removeEventListener('pointerleave', onLeave)
-          dom.removeEventListener('contextmenu', onContext)
-          dom.style.cursor = ''
-          // 등록 당시 인스턴스에서 해제 — ref 를 다시 읽으면 그새 교체된 인스턴스를 건드린다
-          animationControl?.removeStateChangeListener(onAnimationState)
-        }
-      }, [])
+      // 관절 구 피킹·선택 관절 기즈모 — 캔버스 포인터는 attachSkeletonPointer(규칙·이유는 그쪽). 컨트롤·콜백은 라이브 ref 로 넘긴다
+      useEffect(
+        () =>
+          attachSkeletonPointer(gl.domElement, defaultCamera, {
+            model: modelControlRef,
+            animation: animationControlRef,
+            orbit: orbitControlRef,
+            onJointPick: onJointPickRef,
+            onJointHover: onJointHoverRef,
+            onJointRightPick: onJointRightPickRef,
+            onJointDragEnd: onJointDragEndRef,
+            onRootTransformChange: onRootTransformChangeRef,
+            onPositionEditDragEnd: onPositionEditDragEndRef,
+          }),
+        []
+      )
 
       const initializeModelControl = () => {
         modelControlRef.current = new ModelControl({
