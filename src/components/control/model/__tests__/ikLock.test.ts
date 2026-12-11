@@ -46,7 +46,8 @@ function makeBody() {
   return { root, bones, helper }
 }
 
-type Case = { effector: string; offset: [number, number, number]; ikRoot?: string; footLock?: boolean }
+/** toJoint = 목표를 그 관절 자리에 둔다(offset 은 거기서 더한 값) — 손을 어깨에, 발을 엉덩이에 겹쳐 굽힘 상한에 닿게 */
+type Case = { effector: string; offset: [number, number, number]; ikRoot?: string; footLock?: boolean; toJoint?: string }
 
 const CASES: Record<string, Case> = {
   '01 왼손 위·앞으로': { effector: 'LeftHand', offset: [0, 0.15, 0.1] },
@@ -60,6 +61,9 @@ const CASES: Record<string, Case> = {
   // 골반은 목표 위치 IK 가 아니라 기즈모 끌기로만 움직인다(setTargetWorld 로는 아무 관절도 안 돈다) — 여기선 발 고정을 켠 채 손을 끈다
   '09 오른손 아래로(발 고정 켬)': { effector: 'RightHand', offset: [0.1, -0.45, 0.15], footLock: true },
   '10 가슴 앞으로': { effector: 'Spine1', offset: [0, 0, 0.12] },
+  // 굽힘 상한(HINGE_MAX_BEND)에 닿는 자세 — 손을 어깨에, 발을 엉덩이에 붙이듯 끌어 팔꿈치·무릎이 끝까지 접힌다(1차 교차 리뷰 지적: 앞 사례들은 상한까지 안 갔다)
+  '11 왼손을 위팔 관절 자리로(팔꿈치 끝까지)': { effector: 'LeftHand', offset: [0, 0.005, 0], toJoint: 'LeftArm' },
+  '12 왼발을 허벅지 관절 자리로(무릎 끝까지)': { effector: 'LeftFoot', offset: [0, 0, 0.005], toJoint: 'LeftUpLeg' },
 }
 
 function solved(c: Case) {
@@ -67,7 +71,7 @@ function solved(c: Case) {
   if (c.footLock) helper.setFootLock(true)
   helper.setHighlightBone(c.effector)
   if (c.ikRoot) helper.setIKRoot(c.ikRoot)
-  const target = new Vector3().setFromMatrixPosition(bones[c.effector].matrixWorld).add(new Vector3(...c.offset))
+  const target = new Vector3().setFromMatrixPosition(bones[c.toJoint ?? c.effector].matrixWorld).add(new Vector3(...c.offset))
   helper.setTargetWorld(target)
   helper.updateIKHold()
   helper.updateIKHold() // 홀드는 매 프레임 기준 포즈에서 다시 푼다 — 두 번 풀어도 같아야 한다
