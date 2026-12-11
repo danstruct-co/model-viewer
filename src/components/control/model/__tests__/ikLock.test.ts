@@ -1,0 +1,108 @@
+// 동작 잠금 (achid-web-front#2058) — IK 풀이의 지금 결과를 고정한다. 풀이 코드를 기즈모·표시에서 가르기 전에 건다.
+// 옳은지를 보는 테스트가 아니다. 같은 목표 위치에 같은 관절 회전이 나오는지만 본다. 일부러 바꿨으면 LOCK_UPDATE=1 로 다시 굽는다.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import { Bone, Object3D, Vector3 } from 'three'
+import CustomSkeletonHelper from '../customSkeletonHelper'
+
+const GOLDEN = join(dirname(fileURLToPath(import.meta.url)), 'ikLock.golden.json')
+const TOLERANCE = 1e-6
+
+function makeBody() {
+  const root = new Object3D()
+  const bones: Record<string, Bone> = {}
+  const add = (name: string, parent: Object3D, pos: [number, number, number]) => {
+    const b = new Bone()
+    b.name = name
+    b.position.fromArray(pos)
+    parent.add(b)
+    bones[name] = b
+    return b
+  }
+  const hips = add('Hips', root, [0, 0.95, 0])
+  const spine = add('Spine', hips, [0, 0.12, 0])
+  const chest = add('Spine1', spine, [0, 0.14, 0])
+  add('Head', add('Neck', chest, [0, 0.16, 0]), [0, 0.1, 0])
+  for (const [S, x] of [
+    ['Left', 1],
+    ['Right', -1],
+  ] as const) {
+    const arm = add(`${S}Arm`, add(`${S}Shoulder`, chest, [x * 0.06, 0.12, 0]), [x * 0.12, 0, 0])
+    const fore = add(`${S}ForeArm`, arm, [x * 0.27, 0, 0])
+    fore.quaternion.setFromAxisAngle(new Vector3(0, -x, 0), 0.35) // 팔꿈치 살짝 굽힘(hinge 축 폴백 회피)
+    add(`${S}Hand`, fore, [x * 0.25, 0, 0])
+    const leg = add(`${S}Leg`, add(`${S}UpLeg`, hips, [x * 0.09, -0.06, 0]), [0, -0.43, 0])
+    leg.quaternion.setFromAxisAngle(new Vector3(1, 0, 0), 0.3) // 무릎 살짝 굽힘
+    add(`${S}Foot`, leg, [0, -0.42, 0])
+  }
+  root.updateMatrixWorld(true)
+  const helper = new CustomSkeletonHelper(root, {
+    body: Object.keys(bones),
+    hips: 'Hips',
+    hingeJoints: ['LeftForeArm', 'RightForeArm', 'LeftLeg', 'RightLeg'],
+  })
+  return { root, bones, helper }
+}
+
+type Case = { effector: string; offset: [number, number, number]; ikRoot?: string; footLock?: boolean }
+
+const CASES: Record<string, Case> = {
+  '01 왼손 위·앞으로': { effector: 'LeftHand', offset: [0, 0.15, 0.1] },
+  '02 왼손 몸 쪽으로 당김(팔꿈치 접힘)': { effector: 'LeftHand', offset: [-0.3, -0.1, 0.05] },
+  '03 왼손 팔 길이 밖으로': { effector: 'LeftHand', offset: [0.6, 0.3, 0] },
+  '04 오른손 머리 위': { effector: 'RightHand', offset: [0.3, 0.55, 0.1] },
+  '05 왼발 앞·위(무릎 굽힘)': { effector: 'LeftFoot', offset: [0, 0.25, 0.2] },
+  '06 오른발 옆으로': { effector: 'RightFoot', offset: [-0.25, 0.1, 0] },
+  '07 왼손 — 체인 뿌리를 위팔로': { effector: 'LeftHand', offset: [0, 0.15, 0.1], ikRoot: 'LeftArm' },
+  '08 왼팔꿈치 끌기': { effector: 'LeftForeArm', offset: [0, -0.1, 0.12] },
+  // 골반은 목표 위치 IK 가 아니라 기즈모 끌기로만 움직인다(setTargetWorld 로는 아무 관절도 안 돈다) — 여기선 발 고정을 켠 채 손을 끈다
+  '09 오른손 아래로(발 고정 켬)': { effector: 'RightHand', offset: [0.1, -0.45, 0.15], footLock: true },
+  '10 가슴 앞으로': { effector: 'Spine1', offset: [0, 0, 0.12] },
+}
+
+function solved(c: Case) {
+  const { bones, helper } = makeBody()
+  if (c.footLock) helper.setFootLock(true)
+  helper.setHighlightBone(c.effector)
+  if (c.ikRoot) helper.setIKRoot(c.ikRoot)
+  const target = new Vector3().setFromMatrixPosition(bones[c.effector].matrixWorld).add(new Vector3(...c.offset))
+  helper.setTargetWorld(target)
+  helper.updateIKHold()
+  helper.updateIKHold() // 홀드는 매 프레임 기준 포즈에서 다시 푼다 — 두 번 풀어도 같아야 한다
+  const pose: Record<string, number[]> = {}
+  for (const [name, bone] of Object.entries(bones)) pose[name] = [...bone.quaternion.toArray(), ...bone.position.toArray()]
+  const reached = new Vector3().setFromMatrixPosition(bones[c.effector].matrixWorld)
+  return { pose, reached: reached.toArray(), error: reached.distanceTo(target), chain: helper.getIKAncestorNames() }
+}
+
+function expectClose(actual: unknown, expected: unknown, path: string) {
+  if (typeof expected === 'number') {
+    expect(Math.abs((actual as number) - expected), `${path}: ${actual} ≠ ${expected}`).toBeLessThanOrEqual(TOLERANCE)
+  } else if (Array.isArray(expected)) {
+    expect((actual as unknown[]).length, `${path} 길이`).toBe(expected.length)
+    expected.forEach((item, i) => expectClose((actual as unknown[])[i], item, `${path}[${i}]`))
+  } else if (expected && typeof expected === 'object') {
+    expect(Object.keys(actual as object).sort(), `${path} 키`).toEqual(Object.keys(expected).sort())
+    for (const key of Object.keys(expected)) expectClose((actual as Record<string, unknown>)[key], (expected as Record<string, unknown>)[key], `${path}.${key}`)
+  } else {
+    expect(actual, path).toEqual(expected)
+  }
+}
+
+describe('잠금: IK 풀이', () => {
+  const all: Record<string, unknown> = existsSync(GOLDEN) ? JSON.parse(readFileSync(GOLDEN, 'utf8')) : {}
+  for (const [name, c] of Object.entries(CASES)) {
+    it(name, () => {
+      const value = JSON.parse(JSON.stringify(solved(c)))
+      if (process.env.LOCK_UPDATE === '1') {
+        all[name] = value
+        writeFileSync(GOLDEN, JSON.stringify(Object.fromEntries(Object.keys(all).sort().map((k) => [k, all[k]])), null, 1) + '\n')
+        return
+      }
+      expect(all[name], `고정값 없음: ${name} (LOCK_UPDATE=1 로 굽는다)`).toBeDefined()
+      expectClose(value, all[name], name)
+    })
+  }
+})
