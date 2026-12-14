@@ -42,6 +42,9 @@ function makeBody() {
     body: Object.keys(bones),
     hips: 'Hips',
     hingeJoints: ['LeftForeArm', 'RightForeArm', 'LeftLeg', 'RightLeg'],
+    // 앱(스튜디오 skeletonFilter)처럼 발을 넘긴다 — 무릎은 발의 부모로 정해져 무릎 한계(KNEE_HYPEREXTEND)를 쓴다.
+    // 빠져 있던 동안은 무릎도 팔꿈치 한계(10°)를 썼다(2/4 리뷰 지적). 넣어도 01~12 결과는 같다
+    feet: ['LeftFoot', 'RightFoot'],
   })
   return { root, bones, helper }
 }
@@ -64,6 +67,10 @@ const CASES: Record<string, Case> = {
   // 굽힘 상한(HINGE_MAX_BEND)에 닿는 자세 — 손을 어깨에, 발을 엉덩이에 붙이듯 끌어 팔꿈치·무릎이 끝까지 접힌다(1차 교차 리뷰 지적: 앞 사례들은 상한까지 안 갔다)
   '11 왼손을 위팔 관절 자리로(팔꿈치 끝까지)': { effector: 'LeftHand', offset: [0, 0.005, 0], toJoint: 'LeftArm' },
   '12 왼발을 허벅지 관절 자리로(무릎 끝까지)': { effector: 'LeftFoot', offset: [0, 0, 0.005], toJoint: 'LeftUpLeg' },
+  // 역굽힘 상한(HINGE_HYPEREXTEND·KNEE_HYPEREXTEND)은 팔꿈치·무릎이 체인 뿌리일 때만 쓰인다 — 부모 관절이 체인에 있으면 2-bone 해석
+  // 굽힘이 0 이상만 내서 안 닿는다(2/4 리뷰 지적: 01~12 는 이 한계를 안 지나 상한을 바꿔도 초록이었다)
+  '13 왼손을 등 뒤로 — 팔꿈치를 뿌리로(역굽힘 상한까지)': { effector: 'LeftHand', offset: [0, 0, -0.3], ikRoot: 'LeftForeArm' },
+  '14 왼발을 앞으로 차기 — 무릎을 뿌리로(뒤로 안 꺾임)': { effector: 'LeftFoot', offset: [0, 0, 0.35], ikRoot: 'LeftLeg' },
 }
 
 function solved(c: Case) {
