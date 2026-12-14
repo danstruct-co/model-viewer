@@ -95,18 +95,38 @@ function expectClose(actual: unknown, expected: unknown, path: string) {
   }
 }
 
+/** CI 에서 굽으면 고정값이 바뀐 채 초록으로 지나간다 — 굽기는 로컬에서 하고 diff 를 리뷰해 커밋한다 */
+function updating() {
+  if (process.env.LOCK_UPDATE !== '1') return false
+  if (process.env.CI) throw new Error('CI 에서는 LOCK_UPDATE 로 고정값을 굽지 않는다 — 로컬에서 굽고 diff 를 리뷰해 커밋한다')
+  return true
+}
+
 describe('잠금: IK 풀이', () => {
   const all: Record<string, unknown> = existsSync(GOLDEN) ? JSON.parse(readFileSync(GOLDEN, 'utf8')) : {}
+  const write = () => {
+    const keys = Object.keys(all).sort()
+    writeFileSync(GOLDEN, JSON.stringify(Object.fromEntries(keys.map((k) => [k, all[k]])), null, 1) + '\n')
+  }
   for (const [name, c] of Object.entries(CASES)) {
     it(name, () => {
       const value = JSON.parse(JSON.stringify(solved(c)))
-      if (process.env.LOCK_UPDATE === '1') {
+      if (updating()) {
         all[name] = value
-        writeFileSync(GOLDEN, JSON.stringify(Object.fromEntries(Object.keys(all).sort().map((k) => [k, all[k]])), null, 1) + '\n')
+        write()
         return
       }
       expect(all[name], `고정값 없음: ${name} (LOCK_UPDATE=1 로 굽는다)`).toBeDefined()
       expectClose(value, all[name], name)
     })
   }
+  // 사례를 지우면 고정값에 옛 키가 남아 diff 0줄로 지나간다 — 고정값 키가 사례 목록과 같아야 한다(굽기 때는 지운 사례 키를 걷는다)
+  it('고정값 키 = 사례 목록', () => {
+    if (updating()) {
+      for (const key of Object.keys(all)) if (!(key in CASES)) delete all[key]
+      write()
+      return
+    }
+    expect(Object.keys(all).sort()).toEqual(Object.keys(CASES).sort())
+  })
 })
