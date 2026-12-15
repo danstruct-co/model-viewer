@@ -4,13 +4,20 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { Bone, Object3D, Vector3 } from 'three'
+import { Bone, Object3D, Quaternion, Vector3 } from 'three'
 import CustomSkeletonHelper from '../customSkeletonHelper'
 
 const GOLDEN = join(dirname(fileURLToPath(import.meta.url)), 'ikLock.golden.json')
 const TOLERANCE = 1e-6
 
-function makeBody(head = false) {
+/** 시험 릭 고르기 — 셋 다 끄면 01~15 를 구운 릭이다.
+ *  head = 머리를 넘긴다(앱의 skeletonFilter 처럼).
+ *  roll = 팔뚝·정강이 뼈의 로컬 축을 뼈 길이 방향 둘레로 돌려 둔다. 관절 자리는 그대로이고, 실제 캐릭터처럼 팔꿈치·무릎의 기준 회전이
+ *         굽힘축 둘레 회전이 아니게 된다.
+ *  toes = 발끝 관절을 단다(앱의 몸 관절 목록엔 발끝이 있다) */
+type Rig = { head?: boolean; roll?: boolean; toes?: boolean }
+
+function makeBody({ head, roll, toes }: Rig = {}) {
   const root = new Object3D()
   const bones: Record<string, Bone> = {}
   const add = (name: string, parent: Object3D, pos: [number, number, number]) => {
@@ -32,10 +39,13 @@ function makeBody(head = false) {
     const arm = add(`${S}Arm`, add(`${S}Shoulder`, chest, [x * 0.06, 0.12, 0]), [x * 0.12, 0, 0])
     const fore = add(`${S}ForeArm`, arm, [x * 0.27, 0, 0])
     fore.quaternion.setFromAxisAngle(new Vector3(0, -x, 0), 0.35) // 팔꿈치 살짝 굽힘(hinge 축 폴백 회피)
+    if (roll) fore.quaternion.multiply(new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), 0.6))
     add(`${S}Hand`, fore, [x * 0.25, 0, 0])
     const leg = add(`${S}Leg`, add(`${S}UpLeg`, hips, [x * 0.09, -0.06, 0]), [0, -0.43, 0])
     leg.quaternion.setFromAxisAngle(new Vector3(1, 0, 0), 0.3) // 무릎 살짝 굽힘
-    add(`${S}Foot`, leg, [0, -0.42, 0])
+    if (roll) leg.quaternion.multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 0.6))
+    const foot = add(`${S}Foot`, leg, [0, -0.42, 0])
+    if (toes) add(`${S}ToeBase`, foot, [0, -0.07, 0.13])
   }
   root.updateMatrixWorld(true)
   const helper = new CustomSkeletonHelper(root, {
@@ -51,9 +61,8 @@ function makeBody(head = false) {
   return { root, bones, helper }
 }
 
-/** toJoint = 목표를 그 관절 자리에 둔다(offset 은 거기서 더한 값) — 손을 어깨에, 발을 엉덩이에 겹쳐 굽힘 상한에 닿게.
- *  head = 릭에 머리를 넘긴다(앱의 skeletonFilter 처럼) */
-type Case = { effector: string; offset: [number, number, number]; ikRoot?: string; footLock?: boolean; toJoint?: string; head?: boolean }
+/** toJoint = 목표를 그 관절 자리에 둔다(offset 은 거기서 더한 값) — 손을 어깨에, 발을 엉덩이에 겹쳐 굽힘 상한에 닿게 */
+type Case = { effector: string; offset: [number, number, number]; ikRoot?: string; footLock?: boolean; toJoint?: string } & Rig
 
 const CASES: Record<string, Case> = {
   '01 왼손 위·앞으로': { effector: 'LeftHand', offset: [0, 0.15, 0.1] },
@@ -91,10 +100,18 @@ const CASES: Record<string, Case> = {
     ikRoot: 'Spine1',
     head: true,
   },
+  // 01~16 의 릭은 팔꿈치·무릎의 기준 회전이 굽힘축 둘레 회전뿐이라, 기준 회전과 굽힘의 곱 순서를 바꿔도(기준·굽힘 ↔ 굽힘·기준) 값이 같았다
+  // (model-viewer#18 깨 보기). 뼈의 로컬 축이 돌아가 있는 릭에서 01·13 과 같은 목표를 푼다 — 닿는 자리는 01·13 과 같고 로컬 회전값만 다르다.
+  // 17 은 2-bone 굽힘, 18 은 뿌리 hinge 의 굽힘 읽기와 제약을 지난다
+  '17 왼손 위·앞으로 — 뼈 로컬 축이 돌아간 릭': { effector: 'LeftHand', offset: [0, 0.15, 0.1], roll: true },
+  '18 왼손을 등 뒤로 — 팔꿈치를 뿌리로, 뼈 로컬 축이 돌아간 릭': { effector: 'LeftHand', offset: [0, 0, -0.3], ikRoot: 'LeftForeArm', roll: true },
+  // 팔꿈치·무릎이 뿌리이고 이펙터가 바로 아래 자식(손·발)이면 이펙터가 늘 굽힘 평면 안이라, 굽힘 평면 투영을 둘 다 빼도 값이 같았다.
+  // 발끝을 바깥·위·뒤로 끌면 발이 먼저 돌아 발끝이 굽힘 평면 밖으로 나간다(무릎은 범위 한가운데)
+  '19 왼발끝 끌기 — 무릎을 뿌리로(이펙터가 굽힘 평면 밖)': { effector: 'LeftToeBase', offset: [0.12, 0.1, -0.15], ikRoot: 'LeftLeg', toes: true },
 }
 
 function solved(c: Case) {
-  const { bones, helper } = makeBody(c.head)
+  const { bones, helper } = makeBody(c)
   if (c.footLock) helper.setFootLock(true)
   helper.setHighlightBone(c.effector)
   if (c.ikRoot) helper.setIKRoot(c.ikRoot)
