@@ -10,7 +10,7 @@ import CustomSkeletonHelper from '../customSkeletonHelper'
 const GOLDEN = join(dirname(fileURLToPath(import.meta.url)), 'ikLock.golden.json')
 const TOLERANCE = 1e-6
 
-function makeBody() {
+function makeBody(head = false) {
   const root = new Object3D()
   const bones: Record<string, Bone> = {}
   const add = (name: string, parent: Object3D, pos: [number, number, number]) => {
@@ -45,12 +45,15 @@ function makeBody() {
     // 앱(스튜디오 skeletonFilter)처럼 발을 넘긴다 — 무릎은 발의 부모로 정해져 무릎 한계(KNEE_HYPEREXTEND)를 쓴다.
     // 빠져 있던 동안은 무릎도 팔꿈치 한계(10°)를 썼다(2/4 리뷰 지적). 넣어도 01~12 결과는 같다
     feet: ['LeftFoot', 'RightFoot'],
+    // 앱은 머리도 넘긴다(머리는 월드 방향 유지). 01~15 는 안 넘긴 채 구운 값이라 그대로 두고, 넘기는 사례만 켠다
+    ...(head ? { head: 'Head' } : {}),
   })
   return { root, bones, helper }
 }
 
-/** toJoint = 목표를 그 관절 자리에 둔다(offset 은 거기서 더한 값) — 손을 어깨에, 발을 엉덩이에 겹쳐 굽힘 상한에 닿게 */
-type Case = { effector: string; offset: [number, number, number]; ikRoot?: string; footLock?: boolean; toJoint?: string }
+/** toJoint = 목표를 그 관절 자리에 둔다(offset 은 거기서 더한 값) — 손을 어깨에, 발을 엉덩이에 겹쳐 굽힘 상한에 닿게.
+ *  head = 릭에 머리를 넘긴다(앱의 skeletonFilter 처럼) */
+type Case = { effector: string; offset: [number, number, number]; ikRoot?: string; footLock?: boolean; toJoint?: string; head?: boolean }
 
 const CASES: Record<string, Case> = {
   '01 왼손 위·앞으로': { effector: 'LeftHand', offset: [0, 0.15, 0.1] },
@@ -71,10 +74,27 @@ const CASES: Record<string, Case> = {
   // 굽힘이 0 이상만 내서 안 닿는다(2/4 리뷰 지적: 01~12 는 이 한계를 안 지나 상한을 바꿔도 초록이었다)
   '13 왼손을 등 뒤로 — 팔꿈치를 뿌리로(역굽힘 상한까지)': { effector: 'LeftHand', offset: [0, 0, -0.3], ikRoot: 'LeftForeArm' },
   '14 왼발을 앞으로 차기 — 무릎을 뿌리로(뒤로 안 꺾임)': { effector: 'LeftFoot', offset: [0, 0, 0.35], ikRoot: 'LeftLeg' },
+  // 13·14 는 가까운 쪽 끝점에 몇 번 만에 닿아, 뿌리 hinge 풀이의 반복당 회전 상한·감쇠를 없애도, '범위 밖이면 원 위에서 가까운 끝점'을
+  // 단순 클램프로 바꿔도 초록이었다(model-viewer#18 깨 보기). 목표를 팔꿈치 반대편(뒤·몸 쪽)에 팔뚝 길이보다 가깝게 둔다 — 풀이는 −170° 쪽이
+  // 아니라 원 위에서 가까운 '끝까지 접힘'을 고르고, 감쇠(0.6)와 회전 상한(25°) 때문에 8번 안에 다 못 닿아 둘 다 결과에 걸린다
+  '15 왼손을 팔꿈치 반대편 가까이로 — 팔꿈치를 뿌리로(끝까지 접히는 쪽 끝점, 감쇠·회전 상한)': {
+    effector: 'LeftHand',
+    offset: [-0.13, 0, -0.075],
+    ikRoot: 'LeftForeArm',
+    toJoint: 'LeftForeArm',
+  },
+  // 체인 뿌리(가슴)에 다른 가지가 붙어 있으면 그 가지 끝(오른손)은 핀 보정 체인으로 다시 풀려 제자리를 지킨다 — 01~15 엔 핀 체인이 없어
+  // 헬퍼가 핀 풀이에 hinge 상태를 안 넘겨도 초록이었다(model-viewer#18 깨 보기). 머리는 앱처럼 넘겨 방향만 지킨다
+  '16 왼손 끌기 — 가슴을 뿌리로(오른팔은 핀 보정 체인, 머리는 방향 유지)': {
+    effector: 'LeftHand',
+    offset: [-0.25, 0.1, 0.4],
+    ikRoot: 'Spine1',
+    head: true,
+  },
 }
 
 function solved(c: Case) {
-  const { bones, helper } = makeBody()
+  const { bones, helper } = makeBody(c.head)
   if (c.footLock) helper.setFootLock(true)
   helper.setHighlightBone(c.effector)
   if (c.ikRoot) helper.setIKRoot(c.ikRoot)
