@@ -2,13 +2,13 @@
 // 뼈(Bone)와 목표 위치만 다룬다. 기즈모·레이캐스트·표시 메시를 모른다 — 화면 없이(서버·테스트) 같은 풀이를 쓸 수 있다. 식은 옮기기 전 그대로다.
 import { Matrix4, Quaternion, Vector3, type Bone, type Object3D } from 'three'
 
-export const IK_ITERATIONS = 8
+const IK_ITERATIONS = 8
 // CCD 스텝 안정화 (2026-09-30, 하네스 ikStability.test.ts 실측): 감쇠 없는 setFromUnitVectors 는 타겟이 관절을 지나거나
 // (어깨 통과 → LeftArm 180°/프레임) 이펙터 반대편에 오면(몸 뒤 반대편 → 팔꿈치 118~140°/프레임) 한 반복에 통째로 뒤집혀
 // 드래그 중 중간 관절이 튄다. ① 반복당 관절 회전 상한 ② 타겟이 관절에 가까울수록 회전 기여 축소(특이점 감쇠 — 그 관절이
 // 돌아도 이펙터가 타겟에 못 가는 상황) ③ hinge 는 굽힘 평면에서 부호 있는 각을 직접 계산(반대편 타겟에서 임의 축 180° 회전 →
 // twist 투영이 부호를 잃는 경로 제거). 회전 상한은 반복 수와 곱해 프레임당 도달 한계(8×25°=200°)를 정한다
-export const IK_MAX_STEP = (25 * Math.PI) / 180
+const IK_MAX_STEP = (25 * Math.PI) / 180
 const _ikInvJoint = new Matrix4()
 const _ikEffLocal = new Vector3()
 const _ikTgtLocal = new Vector3()
@@ -53,11 +53,11 @@ function angularDistance(a: number, b: number) {
   return d > Math.PI ? 2 * Math.PI - d : d
 }
 
-export type HingeStates = Map<Object3D, HingeState>
+type HingeStates = Map<Object3D, HingeState>
 
 /** hinge 관절이면 방금 CCD 회전을 굽힘축 성분(twist)만 남기고(swing 제거) 각도 클램프 (종원 2026-09-10).
  *  굽힘각 φ = bendRef + twist. 역굽힘 -10°까지 허용, 과굽힘 상한 */
-export function applyHingeConstraint(hingeState: HingeStates, joint: Bone) {
+function applyHingeConstraint(hingeState: HingeStates, joint: Bone) {
   const hs = hingeState.get(joint)
   if (!hs) return
   const theta = hingeTwist(joint, hs)

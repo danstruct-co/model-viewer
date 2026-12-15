@@ -1,5 +1,7 @@
 // 동작 잠금 (achid-web-front#2058) — IK 풀이의 지금 결과를 고정한다. 풀이 코드를 기즈모·표시에서 가르기 전에 건다.
 // 옳은지를 보는 테스트가 아니다. 같은 목표 위치에 같은 관절 회전이 나오는지만 본다. 일부러 바꿨으면 LOCK_UPDATE=1 로 다시 굽는다.
+// 틀(expectClose·updating·고정값 읽고 쓰기)은 achid-web-front 의 services/glbGenerator/__tests__/lock/lockKit.ts 를 옮겨 적은 복사본이다.
+// 뷰어는 그 저장소를 import 할 수 없어서다. 틀을 고치면 양쪽을 같이 고친다(허용 오차·고정값 키 검사 방식은 서로 다르다).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
