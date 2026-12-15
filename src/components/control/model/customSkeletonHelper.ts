@@ -1,3 +1,4 @@
+import { HINGE_HYPEREXTEND, HINGE_MAX_BEND, KNEE_HYPEREXTEND, solveChain, type HingeState } from './ikSolver'
 import {
   Bone,
   BufferGeometry,
@@ -80,31 +81,15 @@ const rootEdits = new WeakMap<Object3D, { position: Vector3; quaternion: Quatern
 // 미매핑 중간 본은 스켈레톤 직결 표시 철학과 동일하게 CCD 대상에서도 생략.
 // mixer 가 매 프레임 원 포즈를 재적용하므로 홀드는 "원 포즈 → CCD" 를 매 프레임 반복 —
 // 결과가 프레임 간 일관돼 지터 없음
-const IK_ITERATIONS = 8
-// CCD 스텝 안정화 (2026-09-30, 하네스 ikStability.test.ts 실측): 감쇠 없는 setFromUnitVectors 는 타겟이 관절을 지나거나
-// (어깨 통과 → LeftArm 180°/프레임) 이펙터 반대편에 오면(몸 뒤 반대편 → 팔꿈치 118~140°/프레임) 한 반복에 통째로 뒤집혀
-// 드래그 중 중간 관절이 튄다. ① 반복당 관절 회전 상한 ② 타겟이 관절에 가까울수록 회전 기여 축소(특이점 감쇠 — 그 관절이
-// 돌아도 이펙터가 타겟에 못 가는 상황) ③ hinge 는 굽힘 평면에서 부호 있는 각을 직접 계산(반대편 타겟에서 임의 축 180° 회전 →
-// twist 투영이 부호를 잃는 경로 제거). 회전 상한은 반복 수와 곱해 프레임당 도달 한계(8×25°=200°)를 정한다
-const IK_MAX_STEP = (25 * Math.PI) / 180
-const _ikInvJoint = new Matrix4()
-const _ikEffLocal = new Vector3()
-const _ikTgtLocal = new Vector3()
-const _ikAxis = new Vector3()
-const _ikQuat = new Quaternion()
+// 풀이 계산(CCD 한 스텝·2-bone 굽힘·hinge 제약)은 ikSolver.ts — 여기는 체인 고르기·핀·기준 포즈 복원과 표시
 const _reachA = new Vector3()
 const _reachB = new Vector3()
 const _pinPos = new Vector3()
 const _effQuat = new Quaternion() // 이펙터 캡처 — 솔브 중 _pinQuat 이 덮이므로 따로 둔다
 const _pinQuat = new Quaternion()
 const _pinScale = new Vector3()
-// hinge 제약 (무릎·팔꿈치, 종원 2026-09-10): IK 시 단일축 굽힘 + 역굽힘 한계
-const HINGE_HYPEREXTEND = (10 * Math.PI) / 180 // 역굽힘(과신전) 허용 10° — 팔꿈치
-// 무릎은 뒤로 안 꺾인다 (종원 2026-10-01 "무릎 IK 했을 때 뒤로 안 돌아가게") — 곧게 편 데까지만
-const KNEE_HYPEREXTEND = 0
 // 발 고정 중 무릎이 고를 수 있는 방향 — 드래그 시작 때 굽힘 방향에서 이 각도 안(허벅지 안·바깥 돌림). 넘으면 무릎이 뒤로 돌아간다
 const FOOT_LOCK_KNEE_SWING = (75 * Math.PI) / 180
-const HINGE_MAX_BEND = (175 * Math.PI) / 180 // 자연 굽힘 상한(완전 접힘 방지)
 const _flH = new Vector3()
 const _flK = new Vector3()
 const _flF = new Vector3()
@@ -124,9 +109,6 @@ const _hgPJ = new Vector3()
 const _hgPP = new Vector3()
 const _hgPC = new Vector3()
 const _hgWorldQ = new Quaternion()
-const _hgVec = new Vector3()
-const _hgRel = new Quaternion()
-const _hgTwist = new Quaternion()
 const _WORLD_Z = new Vector3(0, 0, 1)
 const _WORLD_X = new Vector3(1, 0, 0)
 // IK 체인 시각화 (종원 2026-09-09): 루트~엔드 체인(구·링크) 구분.
@@ -623,100 +605,6 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
       const hyperExtend = this.kneeBones.has(bone) ? KNEE_HYPEREXTEND : HINGE_HYPEREXTEND
       this.hingeState.set(bone, { axisLocal, refQuat: bone.quaternion.clone(), bendRef, hyperExtend })
     }
-  }
-
-  /** hinge 관절이면 방금 CCD 회전을 굽힘축 성분(twist)만 남기고(swing 제거) 각도 클램프 (종원 2026-09-10).
-   *  굽힘각 φ = bendRef + twist. 역굽힘 -10°까지 허용, 과굽힘 상한 */
-  private applyHingeConstraint(joint: Bone) {
-    const hs = this.hingeState.get(joint)
-    if (!hs) return
-    const theta = hingeTwist(joint, hs)
-    const clamped = Math.min(hingeMaxTwist(hs), Math.max(hingeMinTwist(hs), theta))
-    _hgTwist.setFromAxisAngle(hs.axisLocal, clamped)
-    joint.quaternion.copy(hs.refQuat).multiply(_hgTwist) // 단일축 + 클램프 결과로 대체
-  }
-
-  /** CCD — chain 은 이펙터에서 가까운 순. 메인 체인·핀 보정 체인 공용.
-   *  hinge(팔꿈치·무릎) 바로 위에 회전 관절(어깨·허벅지)이 체인에 있으면 그 둘은 2-bone 해석으로 푼다 (2026-09-30):
-   *  hinge 굽힘각 = 어깨→타겟 거리의 코사인 법칙, 어깨는 CCD swing. 그리디 CCD 는 hinge 가 "타겟을 가리키는" 방향으로만 굽어
-   *  팔을 곧게 펴고 어깨·척추가 나머지를 떠안는 국소 최소(err 10~60mm)와 접힘 해 사이를 타겟이 조금 움직일 때마다 오갔다
-   *  (하네스 실측: 어깨 중심 원호에서 팔꿈치 49°→14° 점프, 몸 뒤로 당김 err 59mm 정체 → 한 프레임에 +104°) */
-  private solveChain(chain: Bone[], effectorBone: Bone, targetWorld: Vector3) {
-    for (let iter = 0; iter < IK_ITERATIONS; iter++) {
-      for (let i = 0; i < chain.length; i++) {
-        const joint = chain[i]
-        const hs = this.hingeState.get(joint)
-        if (hs && i + 1 < chain.length) {
-          this.bendHingeForReach(joint, hs, chain[i + 1], effectorBone, targetWorld)
-          continue // 이어서 부모 관절이 swing
-        }
-        this.ccdStep(joint, effectorBone, targetWorld)
-      }
-    }
-  }
-
-  /** CCD 한 스텝 — joint 를 로컬 공간에서 이펙터→타겟 방향으로 회전 (three CCDIKSolver 문법 + 감쇠·상한·hinge 평면 각) */
-  private ccdStep(joint: Bone, effectorBone: Bone, targetWorld: Vector3) {
-    _ikInvJoint.copy(joint.matrixWorld).invert()
-    _ikEffLocal.setFromMatrixPosition(effectorBone.matrixWorld).applyMatrix4(_ikInvJoint)
-    _ikTgtLocal.copy(targetWorld).applyMatrix4(_ikInvJoint)
-    const distEff = _ikEffLocal.length()
-    const distTgt = _ikTgtLocal.length()
-    if (distEff < 1e-5 || distTgt < 1e-5) return
-    _ikEffLocal.divideScalar(distEff)
-    _ikTgtLocal.divideScalar(distTgt)
-    // 특이점 감쇠: 타겟이 이펙터보다 관절에 가까우면 그 비율만큼만 — 관절 바로 옆을 지나는 타겟에 방향이 뒤집혀도 회전이 0 으로 이어진다
-    const damping = Math.min(1, distTgt / distEff)
-    const hs = this.hingeState.get(joint)
-    if (hs) {
-      // hinge 가 체인 최상위(루트 = 팔꿈치 지정)인 경우: 굽힘 평면(축 수직)에 투영한 부호 있는 각 = 이 축만 돌릴 때 거리 최소점
-      _ikEffLocal.addScaledVector(hs.axisLocal, -_ikEffLocal.dot(hs.axisLocal))
-      _ikTgtLocal.addScaledVector(hs.axisLocal, -_ikTgtLocal.dot(hs.axisLocal))
-      if (_ikEffLocal.lengthSq() < 1e-10 || _ikTgtLocal.lengthSq() < 1e-10) return
-      _ikAxis.crossVectors(_ikEffLocal, _ikTgtLocal)
-      const cur = hingeTwist(joint, hs)
-      let want = cur + Math.atan2(_ikAxis.dot(hs.axisLocal), _ikEffLocal.dot(_ikTgtLocal))
-      const minT = hingeMinTwist(hs)
-      const maxT = hingeMaxTwist(hs)
-      if (want < minT || want > maxT) {
-        // 최소점이 굽힘 범위 밖 — 거리는 각도의 코사인이라 원 위에서 각거리가 가까운 끝점이 최적. 타겟이 이펙터 정반대(±180°)
-        // 근처일 때 단순 클램프는 부호 하나로 접힘(175°) ↔ 과신전(-10°) 을 오가며 튀었다(하네스 실측 팔꿈치 82~118°/프레임)
-        want = angularDistance(want, minT) <= angularDistance(want, maxT) ? minT : maxT
-      }
-      const delta = Math.max(-IK_MAX_STEP, Math.min(IK_MAX_STEP, (want - cur) * damping))
-      _ikQuat.setFromAxisAngle(hs.axisLocal, delta)
-    } else {
-      _ikAxis.crossVectors(_ikEffLocal, _ikTgtLocal)
-      const sinA = _ikAxis.length()
-      // 정반대(회전축 부정) — 이 관절은 이번 반복 건너뜀. 다른 관절이 이펙터를 축에서 벗어나게 하면 다음 반복에 이어 받는다
-      if (sinA < 1e-6) return
-      _ikAxis.divideScalar(sinA)
-      const angle = Math.min(IK_MAX_STEP, Math.atan2(sinA, _ikEffLocal.dot(_ikTgtLocal)) * damping)
-      _ikQuat.setFromAxisAngle(_ikAxis, angle)
-    }
-    joint.quaternion.multiply(_ikQuat).normalize()
-    this.applyHingeConstraint(joint) // 무릎·팔꿈치면 단일축 굽힘 + 역굽힘 제한 (종원 2026-09-10)
-    joint.updateMatrixWorld(true) // 서브트리(이펙터 포함) 즉시 갱신
-  }
-
-  /** 2-bone 해석 굽힘 (2026-09-30): hinge 굽힘각을 부모 관절(어깨·허벅지)→타겟 거리 d 로 직접 정한다 — 코사인 법칙
-   *  cos γ = (L1²+L2²−d²)/(2·L1·L2), 굽힘 = π−γ (0 = 곧게). 부모가 이어서 swing 하면 |부모→이펙터| = d 라 정확히 닿는다.
-   *  타겟이 팔 길이 밖/안쪽이면 코사인 클램프 = 완전 신전/최대 접힘. 굽힘 방향(팔꿈치가 향하는 쪽)은 기준 포즈의 것을 그대로
-   *  쓴다(pole 없음) — 프레임마다 기준 포즈에서 다시 풀므로 타겟만의 함수라 프레임 간 연속 */
-  private bendHingeForReach(hinge: Bone, hs: HingeState, parentJoint: Bone, effectorBone: Bone, targetWorld: Vector3) {
-    _hgPP.setFromMatrixPosition(parentJoint.matrixWorld)
-    _hgPJ.setFromMatrixPosition(hinge.matrixWorld)
-    _hgPC.setFromMatrixPosition(effectorBone.matrixWorld)
-    const l1 = _hgPP.distanceTo(_hgPJ)
-    const l2 = _hgPJ.distanceTo(_hgPC)
-    if (l1 < 1e-5 || l2 < 1e-5) return
-    const d = _hgPP.distanceTo(targetWorld)
-    const cosGamma = Math.min(1, Math.max(-1, (l1 * l1 + l2 * l2 - d * d) / (2 * l1 * l2)))
-    const bend = Math.PI - Math.acos(cosGamma)
-    const twist = Math.min(hingeMaxTwist(hs), Math.max(hingeMinTwist(hs), bend - hs.bendRef))
-    _hgTwist.setFromAxisAngle(hs.axisLocal, twist)
-    hinge.quaternion.copy(hs.refQuat).multiply(_hgTwist)
-    hinge.updateMatrixWorld(true)
   }
 
   /** 관절 구 레이캐스트 피킹 — 맞은 관절의 본명/인덱스/잠금여부 (2026-09-08 릭 선택 연동).
@@ -1268,10 +1156,10 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
       this.highlightBone.updateWorldMatrix(true, false)
       this.highlightBone.matrixWorld.decompose(_pinPos, _effQuat, _pinScale)
     }
-    this.solveChain(this.ikChain, this.highlightBone, this.targetWorld)
+    solveChain(this.hingeState, this.ikChain, this.highlightBone, this.targetWorld)
     if (keepEffectorWorld) this.restoreWorldQuaternion(this.highlightBone, _effQuat)
     for (const pin of this.ikPinned) {
-      if (pin.chain.length > 0) this.solveChain(pin.chain, pin.effector, pin.pos)
+      if (pin.chain.length > 0) solveChain(this.hingeState, pin.chain, pin.effector, pin.pos)
       this.restoreWorldQuaternion(pin.effector, pin.quat)
     }
     if (this.footLockRef.length > 0) this.applyFootLock(this.highlightBone)
@@ -1609,33 +1497,6 @@ export function compatibleEuler(q: Quaternion, prev: Euler | undefined): Euler {
   const dist = (e: Euler) => Math.abs(e.x - prev.x) + Math.abs(e.y - prev.y) + Math.abs(e.z - prev.z)
   for (const e of [a, b]) e.set(wrap(e.x, prev.x), wrap(e.y, prev.y), wrap(e.z, prev.z))
   return dist(a) <= dist(b) ? a : b
-}
-
-type HingeState = { axisLocal: Vector3; refQuat: Quaternion; bendRef: number; hyperExtend: number }
-
-/** hinge 관절의 기준 대비 굽힘축 twist 각(부호, (-π, π]). 2·atan2(v·axis, w) 는 w<0(음의 이중 표현)이면 ±2π 어긋나므로 감는다 */
-function hingeTwist(joint: Bone, hs: HingeState): number {
-  _hgRel.copy(hs.refQuat).invert().multiply(joint.quaternion) // rel = 기준 대비 로컬 회전
-  _hgVec.set(_hgRel.x, _hgRel.y, _hgRel.z)
-  let theta = 2 * Math.atan2(_hgVec.dot(hs.axisLocal), _hgRel.w)
-  if (theta > Math.PI) theta -= 2 * Math.PI
-  else if (theta < -Math.PI) theta += 2 * Math.PI
-  return theta
-}
-
-/** 직립(φ=0)에서 -10° 까지 */
-function hingeMinTwist(hs: HingeState) {
-  return -(hs.bendRef + hs.hyperExtend)
-}
-
-function hingeMaxTwist(hs: HingeState) {
-  return Math.max(0, HINGE_MAX_BEND - hs.bendRef)
-}
-
-/** 원 위 두 각의 거리 [0, π] */
-function angularDistance(a: number, b: number) {
-  const d = Math.abs(a - b) % (2 * Math.PI)
-  return d > Math.PI ? 2 * Math.PI - d : d
 }
 
 function toNameSet(names: string[]) {
