@@ -1,4 +1,4 @@
-import { HINGE_HYPEREXTEND, HINGE_MAX_BEND, KNEE_HYPEREXTEND, solveChain, type HingeState } from './ikSolver'
+import { HINGE_MAX_BEND, captureHingeState, solveChain, walkIKChain, type HingeState } from './ikSolver'
 import {
   Bone,
   BufferGeometry,
@@ -102,15 +102,6 @@ const _flA = new Vector3()
 const _flB = new Vector3()
 const _flQ = new Quaternion()
 const _flBoneQ = new Quaternion()
-const _hgBoneIn = new Vector3()
-const _hgBoneOut = new Vector3()
-const _hgAxis = new Vector3()
-const _hgPJ = new Vector3()
-const _hgPP = new Vector3()
-const _hgPC = new Vector3()
-const _hgWorldQ = new Quaternion()
-const _WORLD_Z = new Vector3(0, 0, 1)
-const _WORLD_X = new Vector3(1, 0, 0)
 // IK 체인 시각화 (종원 2026-09-09): 루트~엔드 체인(구·링크) 구분.
 // 조상 관절색 노랑→진한 주황 (종원 2026-09-10 — 잠금 노랑과도 확실히 구분)
 const IK_CHAIN_JOINT_COLOR = new Color(0xff7700)
@@ -435,17 +426,8 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
    *  안 움직인다, 종원 최종. hips 자체는 직접 편집 2026-09-15). stopAtRoot=true 면 지정 루트까지 포함 후 중단(루트도
    *  회전) — CCD 체인용. false 면 hips 직전까지 전체 — 루트 후보 산출용 */
   private walkIKAncestors(endBone: Bone, stopAtRoot: boolean): Bone[] {
-    const chain: Bone[] = []
-    if (!this.jointBoneSet) return chain
-    let p: Object3D | null = endBone.parent
-    while (p && (p as Bone).isBone) {
-      // hips + MMD spine1(腰) 은 체인 경계 — 상체 IK 가 腰 를 넘어 하체를 끌지 않게 (종원 2026-09-10)
-      if (p === this.hipsBone || p === this.lockedChainRootBone) break
-      if (this.jointBoneSet.has(p)) chain.push(p as Bone)
-      if (stopAtRoot && p === this.ikRootBone) break
-      p = p.parent
-    }
-    return chain
+    if (!this.jointBoneSet) return []
+    return walkIKChain(endBone, this.jointBoneSet, this.hipsBone, this.lockedChainRootBone, stopAtRoot ? this.ikRootBone : undefined)
   }
 
   /** IK 루트 후보 — 직계 부모부터 hips **직전**까지 (엔드에서 가까운 순). hips 는 다른 관절 IK 로
@@ -574,37 +556,13 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
   /** IK 시작 시점(첫 setTargetWorld) hinge 관절의 굽힘축·기준을 현재(기준) 포즈로 캡처 (종원 2026-09-10).
    *  축 = 부모뼈×자식뼈(굽힘 평면 법선)를 관절 로컬로. 직선 rest 폴백 = 자식뼈에 수직인 축 */
   private captureHingeState() {
-    this.hingeState.clear()
-    if (!this.filteredPairs || this.hingeBoneSet.size === 0) return
-    for (const J of Array.from(this.hingeBoneSet)) {
-      const bone = J as Bone
-      const parent = bone.parent as Bone | null
-      if (!parent || !(parent as Bone).isBone) continue
-      // 자식 = 매핑된 사지 연속 본 (팔꿈치→손, 무릎→발)
-      let child: Bone | null = null
-      for (const [b, p] of this.filteredPairs) if (p === bone) { child = b; break }
-      if (!child) continue
-      _hgPJ.setFromMatrixPosition(bone.matrixWorld)
-      _hgPP.setFromMatrixPosition(parent.matrixWorld)
-      _hgPC.setFromMatrixPosition(child.matrixWorld)
-      _hgBoneIn.subVectors(_hgPJ, _hgPP)
-      _hgBoneOut.subVectors(_hgPC, _hgPJ)
-      if (_hgBoneIn.lengthSq() < 1e-10 || _hgBoneOut.lengthSq() < 1e-10) continue
-      _hgBoneIn.normalize()
-      _hgBoneOut.normalize()
-      _hgAxis.crossVectors(_hgBoneIn, _hgBoneOut)
-      if (_hgAxis.lengthSq() < 1e-8) {
-        // 직선(직립) — 굽힘 평면 불명. 자식뼈에 수직인 축으로 폴백
-        _hgAxis.crossVectors(_hgBoneOut, _WORLD_Z)
-        if (_hgAxis.lengthSq() < 1e-8) _hgAxis.crossVectors(_hgBoneOut, _WORLD_X)
-      }
-      _hgAxis.normalize()
-      const bendRef = Math.acos(Math.min(1, Math.max(-1, _hgBoneIn.dot(_hgBoneOut))))
-      bone.matrixWorld.decompose(_hgPJ, _hgWorldQ, _hgPP) // _hgWorldQ = J 월드 회전
-      const axisLocal = _hgAxis.clone().applyQuaternion(_hgWorldQ.invert()) // 축을 관절 로컬로
-      const hyperExtend = this.kneeBones.has(bone) ? KNEE_HYPEREXTEND : HINGE_HYPEREXTEND
-      this.hingeState.set(bone, { axisLocal, refQuat: bone.quaternion.clone(), bendRef, hyperExtend })
+    const pairs = this.filteredPairs
+    if (!pairs || this.hingeBoneSet.size === 0) {
+      this.hingeState.clear()
+      return
     }
+    // 자식 = 매핑된 사지 연속 본 (팔꿈치→손, 무릎→발)
+    captureHingeState(this.hingeState, this.hingeBoneSet, (joint) => pairs.find(([, p]) => p === joint)?.[0], this.kneeBones)
   }
 
   /** 관절 구 레이캐스트 피킹 — 맞은 관절의 본명/인덱스/잠금여부 (2026-09-08 릭 선택 연동).

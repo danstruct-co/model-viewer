@@ -15,9 +15,9 @@ const _ikTgtLocal = new Vector3()
 const _ikAxis = new Vector3()
 const _ikQuat = new Quaternion()
 // hinge 제약 (무릎·팔꿈치, 종원 2026-09-10): IK 시 단일축 굽힘 + 역굽힘 한계
-export const HINGE_HYPEREXTEND = (10 * Math.PI) / 180 // 역굽힘(과신전) 허용 10° — 팔꿈치
+const HINGE_HYPEREXTEND = (10 * Math.PI) / 180 // 역굽힘(과신전) 허용 10° — 팔꿈치
 // 무릎은 뒤로 안 꺾인다 (종원 2026-10-01 "무릎 IK 했을 때 뒤로 안 돌아가게") — 곧게 편 데까지만
-export const KNEE_HYPEREXTEND = 0
+const KNEE_HYPEREXTEND = 0
 export const HINGE_MAX_BEND = (175 * Math.PI) / 180 // 자연 굽힘 상한(완전 접힘 방지)
 const _hgPJ = new Vector3()
 const _hgPP = new Vector3()
@@ -25,6 +25,12 @@ const _hgPC = new Vector3()
 const _hgVec = new Vector3()
 const _hgRel = new Quaternion()
 const _hgTwist = new Quaternion()
+const _hgBoneIn = new Vector3()
+const _hgBoneOut = new Vector3()
+const _hgAxis = new Vector3()
+const _hgWorldQ = new Quaternion()
+const _WORLD_Z = new Vector3(0, 0, 1)
+const _WORLD_X = new Vector3(1, 0, 0)
 
 export type HingeState = { axisLocal: Vector3; refQuat: Quaternion; bendRef: number; hyperExtend: number }
 
@@ -54,6 +60,63 @@ function angularDistance(a: number, b: number) {
 }
 
 type HingeStates = Map<Object3D, HingeState>
+
+/** IK 체인 — 끝 관절의 부모부터 위로 관절 본(joints)만 담는다(가까운 순, CCD 문법). hips·경계 본(MMD 腰)에 닿으면 멈추고
+ *  그 둘은 안 담는다 — 다른 관절 IK 는 hips 를 안 움직인다(종원 최종). root 를 주면 그 본까지 담고 멈춘다(지정 루트도 돈다).
+ *  화면 헬퍼와 화면 없는 호출자(스튜디오 웹 세션, achid-web-front#2156)가 같은 체인을 쓰게 여기 둔다(#20) */
+export function walkIKChain(end: Bone, joints: ReadonlySet<Object3D>, hips?: Object3D, boundary?: Object3D, root?: Object3D): Bone[] {
+  const chain: Bone[] = []
+  let p: Object3D | null = end.parent
+  while (p && (p as Bone).isBone) {
+    // hips + MMD spine1(腰) 은 체인 경계 — 상체 IK 가 腰 를 넘어 하체를 끌지 않게 (종원 2026-09-10)
+    if (p === hips || p === boundary) break
+    if (joints.has(p)) chain.push(p as Bone)
+    if (root && p === root) break
+    p = p.parent
+  }
+  return chain
+}
+
+/** hinge 관절마다 지금(기준) 포즈의 굽힘축·기준 회전·기준 굽힘각을 잡아 out 을 새로 채운다 — IK 시작 때 한 번 (종원 2026-09-10).
+ *  축 = 부모뼈×자식뼈(굽힘 평면 법선)를 관절 로컬로. 직선 rest 폴백 = 자식뼈에 수직인 축.
+ *  childOf = 관절의 사지 연속 자식 본(팔꿈치→손, 무릎→발), knees = 뒤로 안 꺾이는 무릎(KNEE_HYPEREXTEND).
+ *  화면 없는 호출자도 같은 기준을 잡게 헬퍼에서 옮겼다(#20) */
+export function captureHingeState(
+  out: Map<Object3D, HingeState>,
+  hinges: Iterable<Object3D>,
+  childOf: (joint: Bone) => Bone | null | undefined,
+  knees: ReadonlySet<Object3D>
+) {
+  out.clear()
+  // Array.from — 프런트 tsconfig 는 downlevelIteration 없이 Set 을 for…of 로 못 돈다(TS2802). 헬퍼도 그래서 Array.from 이었다
+  for (const J of Array.from(hinges)) {
+    const bone = J as Bone
+    const parent = bone.parent as Bone | null
+    if (!parent || !(parent as Bone).isBone) continue
+    const child = childOf(bone)
+    if (!child) continue
+    _hgPJ.setFromMatrixPosition(bone.matrixWorld)
+    _hgPP.setFromMatrixPosition(parent.matrixWorld)
+    _hgPC.setFromMatrixPosition(child.matrixWorld)
+    _hgBoneIn.subVectors(_hgPJ, _hgPP)
+    _hgBoneOut.subVectors(_hgPC, _hgPJ)
+    if (_hgBoneIn.lengthSq() < 1e-10 || _hgBoneOut.lengthSq() < 1e-10) continue
+    _hgBoneIn.normalize()
+    _hgBoneOut.normalize()
+    _hgAxis.crossVectors(_hgBoneIn, _hgBoneOut)
+    if (_hgAxis.lengthSq() < 1e-8) {
+      // 직선(직립) — 굽힘 평면 불명. 자식뼈에 수직인 축으로 폴백
+      _hgAxis.crossVectors(_hgBoneOut, _WORLD_Z)
+      if (_hgAxis.lengthSq() < 1e-8) _hgAxis.crossVectors(_hgBoneOut, _WORLD_X)
+    }
+    _hgAxis.normalize()
+    const bendRef = Math.acos(Math.min(1, Math.max(-1, _hgBoneIn.dot(_hgBoneOut))))
+    bone.matrixWorld.decompose(_hgPJ, _hgWorldQ, _hgPP) // _hgWorldQ = J 월드 회전
+    const axisLocal = _hgAxis.clone().applyQuaternion(_hgWorldQ.invert()) // 축을 관절 로컬로
+    const hyperExtend = knees.has(bone) ? KNEE_HYPEREXTEND : HINGE_HYPEREXTEND
+    out.set(bone, { axisLocal, refQuat: bone.quaternion.clone(), bendRef, hyperExtend })
+  }
+}
 
 /** hinge 관절이면 방금 CCD 회전을 굽힘축 성분(twist)만 남기고(swing 제거) 각도 클램프 (종원 2026-09-10).
  *  굽힘각 φ = bendRef + twist. 역굽힘 -10°까지 허용, 과굽힘 상한 */
