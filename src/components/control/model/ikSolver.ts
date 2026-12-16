@@ -63,8 +63,15 @@ type HingeStates = Map<Object3D, HingeState>
 
 /** IK 체인 — 끝 관절의 부모부터 위로 관절 본(joints)만 담는다(가까운 순, CCD 문법). hips·경계 본(MMD 腰)에 닿으면 멈추고
  *  그 둘은 안 담는다 — 다른 관절 IK 는 hips 를 안 움직인다(종원 최종). root 를 주면 그 본까지 담고 멈춘다(지정 루트도 돈다).
- *  화면 헬퍼와 화면 없는 호출자(스튜디오 웹 세션, achid-web-front#2156)가 같은 체인을 쓰게 여기 둔다(#20) */
-export function walkIKChain(end: Bone, joints: ReadonlySet<Object3D>, hips?: Object3D, boundary?: Object3D, root?: Object3D): Bone[] {
+ *  지금 부르는 곳은 헬퍼(walkIKAncestors) 하나다 — 화면 없는 호출자(웹 세션, achid-web-front#2156)는 헬퍼를 복제 뼈대에 붙여 쓴다(#20).
+ *  인자를 빠뜨리면 경계가 사라져 상체 IK 가 하체를 끈다 — 셋 다 꼭 넘긴다(없으면 undefined) */
+export function walkIKChain(
+  end: Bone,
+  joints: ReadonlySet<Object3D>,
+  hips: Object3D | undefined,
+  boundary: Object3D | undefined,
+  root: Object3D | undefined
+): Bone[] {
   const chain: Bone[] = []
   let p: Object3D | null = end.parent
   while (p && (p as Bone).isBone) {
@@ -80,7 +87,7 @@ export function walkIKChain(end: Bone, joints: ReadonlySet<Object3D>, hips?: Obj
 /** hinge 관절마다 지금(기준) 포즈의 굽힘축·기준 회전·기준 굽힘각을 잡아 out 을 새로 채운다 — IK 시작 때 한 번 (종원 2026-09-10).
  *  축 = 부모뼈×자식뼈(굽힘 평면 법선)를 관절 로컬로. 직선 rest 폴백 = 자식뼈에 수직인 축.
  *  childOf = 관절의 사지 연속 자식 본(팔꿈치→손, 무릎→발), knees = 뒤로 안 꺾이는 무릎(KNEE_HYPEREXTEND).
- *  화면 없는 호출자도 같은 기준을 잡게 헬퍼에서 옮겼다(#20) */
+ *  헬퍼에서 옮겼다(#20). 지금 부르는 곳은 헬퍼(captureHingeState 메서드) 하나다 */
 export function captureHingeState(
   out: Map<Object3D, HingeState>,
   hinges: Iterable<Object3D>,
