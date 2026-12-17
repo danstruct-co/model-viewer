@@ -55,6 +55,8 @@ const HIPS_JOINT_COLOR = new Color(0xee46bc)
 // ※ 재질은 transparent 큐에 넣어야 한다 — opaque 면 three 가 먼저 그려서 transparent 인
 //   본/구가 위를 덮는다(종원 "기즈모가 뒤에 그려지는 느낌" 실측 원인)
 const JOINT_HOVER_SCALE = 2.0 // 관절 호버 확대 배율 (피킹 옵트인)
+// 손가락 관절 구 크기 — 몸 관절의 1/3 (achid-web-front#2171, 스튜디오 구간 편집의 [손 동작 편집])
+const FINGER_JOINT_SCALE = 1 / 3
 // 기즈모 드래그 계산 버퍼 (종원 2026-09-14)
 const _rotDelta = new Quaternion()
 const _rotLocal = new Quaternion()
@@ -199,6 +201,12 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
   private jointMesh?: InstancedMesh
   private jointBones?: Bone[]
   private jointBoneSet?: Set<Object3D>
+  /** 늘 구가 있는 관절(거르기 body) — 손가락 관절 구를 켜고 끌 때 다시 쓴다 */
+  private bodyJointBones?: Bone[]
+  /** 거르기의 손가락 본 — setFingerJoints(true) 면 구가 생긴다 */
+  private fingerBones: Bone[] = []
+  /** 지금 구가 있는 손가락 관절 — 비었으면 꺼짐 */
+  private fingerJointSet = new Set<Object3D>()
   private boneMesh?: InstancedMesh
   private highlightBone?: Bone
   private moveGizmo?: MoveGizmo
@@ -398,9 +406,20 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
     this.boneMesh = bones
     this.pairIsFinger = pairIsFinger
 
-    // 관절 구 (InstancedMesh 1개) — body 매핑 본에만 (손가락은 구 없음).
-    // 재질은 흰색 + 인스턴스 색으로 초록을 굽는다 — IK 체인 하이라이트(노랑)가 인스턴스
-    // 색을 쓰는데, 재질 색이 초록이면 인스턴스 색과 곱해져 둘 다 오염되기 때문
+    // 관절 구 — body 매핑 본에만 (손가락은 setFingerJoints 로 켤 때만)
+    this.bodyJointBones = bodyBones
+    this.fingerBones = fingerBones
+    this.buildJoints(bodyBones)
+  }
+
+  /** 관절 구 (InstancedMesh 1개) — 주어진 본마다 하나. 재질은 흰색 + 인스턴스 색으로 초록을 굽는다 — IK 체인 하이라이트(노랑)가 인스턴스
+   *  색을 쓰는데, 재질 색이 초록이면 인스턴스 색과 곱해져 둘 다 오염되기 때문. 다시 만들 때는 앞 메시를 걷고 표시 상태를 잇는다 */
+  private buildJoints(jointBones: Bone[]) {
+    if (this.jointMesh) {
+      this.remove(this.jointMesh)
+      this.jointMesh.geometry.dispose()
+      ;(this.jointMesh.material as MeshBasicMaterial).dispose()
+    }
     const joint = new InstancedMesh(
       new SphereGeometry(1, 10, 8),
       new MeshBasicMaterial({
@@ -409,15 +428,41 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
         transparent: true,
         toneMapped: false,
       }),
-      bodyBones.length
+      jointBones.length
     )
-    for (let i = 0; i < bodyBones.length; i++) joint.setColorAt(i, JOINT_COLOR)
+    for (let i = 0; i < jointBones.length; i++) joint.setColorAt(i, this.jointBaseColor(jointBones[i]))
     joint.frustumCulled = false
     joint.renderOrder = this.renderOrder + 2 // 본 메시 위에 구 표시
+    joint.visible = this.jointsVisible && !this.rootEditing
     this.add(joint)
     this.jointMesh = joint
-    this.jointBones = bodyBones
-    this.jointBoneSet = new Set<Object3D>(bodyBones)
+    this.jointBones = jointBones
+    this.jointBoneSet = new Set<Object3D>(jointBones)
+  }
+
+  /** 손가락 관절 구 (achid-web-front#2171 — 스튜디오 구간 편집의 [손 동작 편집]) — 켜면 손가락 본에도 관절 구(몸 관절의 1/3 크기)를 그리고
+   *  몸 관절처럼 고르고 움직인다. 손가락에서 시작한 IK 의 시작 관절 후보는 손목까지다(walkIKAncestors). 끄면 몸 관절만 — 고른 관절이 손가락이면 푼다.
+   *  기본은 꺼짐이고 켜는 곳은 스튜디오 메인 뷰어 하나다(비교 창·합성 미리보기는 부르지 않는다) */
+  setFingerJoints(on: boolean) {
+    if (!this.bodyJointBones || this.fingerBones.length === 0 || on === this.fingerJointSet.size > 0) return
+    this.fingerJointSet = new Set<Object3D>(on ? this.fingerBones : [])
+    if (!on && this.highlightBone && this.fingerBones.includes(this.highlightBone)) {
+      this.releaseTargetKeepPose()
+      this.cancelGizmoDrag()
+      this.highlightBone = undefined
+      this.syncGizmoVisibility()
+    }
+    this.hoverIndex = null // 인스턴스 순번이 바뀐다
+    this.buildJoints(on ? [...this.bodyJointBones, ...this.fingerBones] : this.bodyJointBones)
+    this.refreshIKChain() // 체인을 손가락 규칙으로 다시 걷고 구 색을 다시 칠한다
+  }
+
+  /** 손가락 관절의 손목 — 위로 올라가며 처음 만나는 손가락 아닌 관절 */
+  private wristOf(bone: Bone): Bone | undefined {
+    for (let p: Object3D | null = bone.parent; p && (p as Bone).isBone; p = p.parent) {
+      if (this.jointBoneSet?.has(p) && !this.fingerJointSet.has(p)) return p as Bone
+    }
+    return undefined
   }
 
   // ---- IK 체인 룰 (종원 2026-09-09) ----
@@ -427,7 +472,11 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
    *  회전) — CCD 체인용. false 면 hips 직전까지 전체 — 루트 후보 산출용 */
   private walkIKAncestors(endBone: Bone, stopAtRoot: boolean): Bone[] {
     if (!this.jointBoneSet) return []
-    return walkIKChain(endBone, this.jointBoneSet, this.hipsBone, this.lockedChainRootBone, stopAtRoot ? this.ikRootBone : undefined)
+    // 손가락에서 시작하면 손목까지 (achid-web-front#2171 "손가락은 위치편집할때 루트를 손목에 잡아줘") — 손목의 부모를 경계로 넘겨
+    // 손목은 담고 그 위는 안 걷는다
+    const wrist = this.fingerJointSet.has(endBone) ? this.wristOf(endBone) : undefined
+    const boundary = wrist?.parent ?? this.lockedChainRootBone
+    return walkIKChain(endBone, this.jointBoneSet, this.hipsBone, boundary, stopAtRoot ? this.ikRootBone : undefined)
   }
 
   /** IK 루트 후보 — 직계 부모부터 hips **직전**까지 (엔드에서 가까운 순). hips 는 다른 관절 IK 로
@@ -1348,7 +1397,7 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
       for (let i = 0; i < this.jointBones.length; i++) {
         _boneMatrix.multiplyMatrices(_matrixWorldInv, this.jointBones[i].matrixWorld)
         _vector.setFromMatrixPosition(_boneMatrix)
-        const js = i === this.hoverIndex ? s * JOINT_HOVER_SCALE : s
+        const js = (i === this.hoverIndex ? s * JOINT_HOVER_SCALE : s) * (this.fingerJointSet.has(this.jointBones[i]) ? FINGER_JOINT_SCALE : 1)
         _instanceMatrix.makeScale(js, js, js).setPosition(_vector)
         this.jointMesh.setMatrixAt(i, _instanceMatrix)
       }

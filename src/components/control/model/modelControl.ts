@@ -32,6 +32,7 @@ export default class ModelControl {
   /** 지정 IK 루트 본명 (종원 2026-09-09) — 헬퍼 토글 재생성에도 유지 */
   private skeletonIKRootName: string | null = null
   private skeletonFootLock = false
+  private skeletonFingerJoints = false
   /** 관절 피킹(호버/클릭/기즈모 드래그) 허용 — 스튜디오 모션 편집 모드 게이트 (종원 2026-09-09).
    *  기본 true: onJointPick 을 넘기는 소비자(스튜디오)가 모드에 맞춰 직접 토글한다 */
   skeletonPickEnabled = true
@@ -265,6 +266,8 @@ export default class ModelControl {
     this.skeletonHelper.setPositionTarget(this.positionTarget)
     this.skeletonHelper.setRootMoveYOnly(this.rootMoveYOnly)
     this.skeletonHelper.setRootEditing(this.rootEditing)
+    // 손가락 관절 구 — 하이라이트보다 먼저(고른 관절이 손가락이면 그 구가 있어야 체인이 손목까지로 걸린다)
+    this.skeletonHelper.setFingerJoints(this.skeletonFingerJoints)
     // 토글 재생성에도 선택 하이라이트 유지 (종원 2026-09-08 릭 선택 연동)
     if (this.skeletonHighlightName) this.skeletonHelper.setHighlightBone(this.skeletonHighlightName)
     if (this.skeletonIKRootName) this.skeletonHelper.setIKRoot(this.skeletonIKRootName)
@@ -292,6 +295,13 @@ export default class ModelControl {
   setSkeletonFootLock(on: boolean) {
     this.skeletonFootLock = on
     this.skeletonHelper?.setFootLock(on)
+  }
+
+  /** 손가락 관절 구 (achid-web-front#2171 — 스튜디오 구간 편집의 [손 동작 편집]) — 켜면 손가락에도 몸 관절 1/3 크기의 구, 몸 관절처럼 고르고 움직인다.
+   *  헬퍼를 다시 만들어도 이어진다. 기본은 꺼짐 */
+  setSkeletonFingerJoints(on: boolean) {
+    this.skeletonFingerJoints = on
+    this.skeletonHelper?.setFingerJoints(on)
   }
 
   /** 이동 기즈모를 위아래 화살표 하나로 — 위치 편집(원점·캐릭터)과 모션 편집의 Hips 이동이 화면(월드) Y 로만 움직인다 (종원 2026-10-13 제자리 모션) */
