@@ -1,4 +1,13 @@
-import { HINGE_MAX_BEND, captureHingeState, clampToHinge, fingerHingeState, solveChain, walkIKChain, type FingerLimit, type HingeState } from './ikSolver'
+import {
+  HINGE_MAX_BEND,
+  captureHingeState,
+  clampToHinge,
+  fingerHingeState,
+  solveChain,
+  walkIKChain,
+  type FingerLimit,
+  type HingeState,
+} from './ikSolver'
 import {
   Bone,
   BufferGeometry,
@@ -214,7 +223,7 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
   private fingerJointSet = new Set<Object3D>()
   /** 손가락 관절 제약 축(본별) — 받은 손가락만 굽힘 0~90°·1마디 벌림 한계. 없으면 손가락은 제약 없이 돈다 */
   private fingerLimits = new Map<Object3D, SkeletonFingerLimit>()
-  /** [선택된 관절만 보기] — 켜면 고른 관절과 그 아래 하이어라키만 관절 구·뼈가 보이고 고를 수 있다 */
+  /** [선택된 관절만 보기] — 켜면 고른 관절과 그 위 조상 줄만 관절 구·뼈가 보이고 고를 수 있다 */
   private focusSelected = false
   /** 회전 드래그 중인 손가락 관절의 hinge 상태 — 회전도 굽힘 범위 안으로 */
   private rotateLimit?: HingeState
@@ -452,7 +461,8 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
   }
 
   /** 손가락 관절 구 (achid-web-front#2171 — 스튜디오 구간 편집의 [손 동작 편집]) — 켜면 손가락 본에도 관절 구(몸 관절의 1/3 크기)를 그리고
-   *  몸 관절처럼 고르고 움직인다. 손가락에서 시작한 IK 의 시작 관절 후보는 손목까지다(walkIKAncestors). 끄면 몸 관절만 — 고른 관절이 손가락이면 푼다.
+   *  몸 관절처럼 고르고 움직인다. 손가락에서 시작한 IK 의 시작 관절 후보는 2·3마디면 그 손가락 1마디까지, 1마디면 손목까지다(walkIKAncestors).
+   *  끄면 몸 관절만 — 고른 관절이 손가락이면 푼다.
    *  기본은 꺼짐이고 켜는 곳은 스튜디오 메인 뷰어 하나다(비교 창·합성 미리보기는 부르지 않는다) */
   /** 손가락 관절 제약 축 (achid-web-front#2171) — 받은 손가락은 IK 끌기·회전 모두 굽힘 0~90°(손등 쪽은 곧게 편 데까지), 1마디는 벌림 한계.
    *  축은 프런트가 레스트(T) 자세에서 잡는다(handPose.buildHandFrames). null 이면 제약 없음 */
@@ -464,20 +474,19 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
     }
   }
 
-  /** [선택된 관절만 보기] (achid-web-front#2171) — 켜면 고른 관절과 그 아래 하이어라키만 관절 구·뼈를 그리고 고를 수 있다. 고른 관절이 없으면 전부 */
+  /** [선택된 관절만 보기] (achid-web-front#2171) — 켜면 고른 관절과 그 위 조상 줄(하이어라키 루트까지)만 관절 구·뼈를 그리고 고를 수 있다.
+   *  자식(아래) 관절은 안 그린다. 고른 관절이 없으면 전부 */
   setFocusSelected(on: boolean) {
     this.focusSelected = on
     this.hoverIndex = null
   }
 
-  /** 선택만 보기의 하이어라키(고른 관절 + 자손) — 꺼져 있거나 고른 관절이 없으면 null(전부) */
-  private focusSubtree(): Set<Object3D> | null {
+  /** 선택만 보기의 관절(고른 관절 + 하이어라키 루트까지 조상) — 꺼져 있거나 고른 관절이 없으면 null(전부) */
+  private focusLine(): Set<Object3D> | null {
     if (!this.focusSelected || !this.highlightBone) return null
-    const subtree = new Set<Object3D>()
-    this.highlightBone.traverse((o) => {
-      subtree.add(o)
-    })
-    return subtree
+    const line = new Set<Object3D>()
+    for (let o: Object3D | null = this.highlightBone; o; o = o.parent) line.add(o)
+    return line
   }
 
   setFingerJoints(on: boolean) {
@@ -502,6 +511,16 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
     return undefined
   }
 
+  /** 손가락 2·3마디의 1마디 — 위로 올라가며 손목 전까지 마지막 손가락 관절. 고른 관절이 1마디면 undefined */
+  private fingerBaseOf(bone: Bone): Bone | undefined {
+    let base: Bone | undefined
+    for (let p: Object3D | null = bone.parent; p && (p as Bone).isBone; p = p.parent) {
+      if (this.fingerJointSet.has(p)) base = p as Bone
+      else if (this.jointBoneSet?.has(p)) break
+    }
+    return base
+  }
+
   // ---- IK 체인 룰 (종원 2026-09-09) ----
 
   /** 엔드의 조상 walk — config body 본만, hips 도달 시 중단(**불포함** — 다른 관절 IK 는 hips 를
@@ -510,9 +529,11 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
   private walkIKAncestors(endBone: Bone, stopAtRoot: boolean): Bone[] {
     if (!this.jointBoneSet) return []
     // 손가락에서 시작하면 손목까지 (achid-web-front#2171 "손가락은 위치편집할때 루트를 손목에 잡아줘") — 손목의 부모를 경계로 넘겨
-    // 손목은 담고 그 위는 안 걷는다
+    // 손목은 담고 그 위는 안 걷는다. 2·3마디는 그 손가락 1마디까지("손가락 2번 3번을 선택하면 루트를 해당 손가락 1번으로") — 손목이
+    // 대신 돌지 않는다. 1마디는 옮길 관절이 손목뿐이라 손목까지 둔다
     const wrist = this.fingerJointSet.has(endBone) ? this.wristOf(endBone) : undefined
-    const boundary = wrist?.parent ?? this.lockedChainRootBone
+    const fingerTop = wrist ? this.fingerBaseOf(endBone) ?? wrist : undefined
+    const boundary = fingerTop?.parent ?? this.lockedChainRootBone
     return walkIKChain(endBone, this.jointBoneSet, this.hipsBone, boundary, stopAtRoot ? this.ikRootBone : undefined)
   }
 
@@ -1395,8 +1416,8 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
     // 롤(축 회전)은 방향만으로는 정의 불가 — setFromUnitVectors 는 하향 본(허벅지)에서 180°
     // 특이점 근처라 프레임마다 빙빙 돈다(종원 제보 2026-09-08). 부모 관절 world 회전의 X축을
     // 롤 기준으로 삼아 안정 프레임을 만든다(부모가 트위스트하면 본도 따라 도는 Blender 감).
-    // 선택만 보기 — 하이어라키 밖 관절 구·뼈는 크기 0 (achid-web-front#2171)
-    const focus = this.focusSubtree()
+    // 선택만 보기 — 조상 줄 밖 관절 구·뼈는 크기 0 (achid-web-front#2171)
+    const focus = this.focusLine()
     if (this.boneMesh) {
       let sumLen = 0
       for (let i = 0; i < this.filteredPairs.length; i++) {
@@ -1429,7 +1450,7 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
           ? length * BONE_WIDTH_LENGTH_MIX + this.avgBoneLength * (1 - BONE_WIDTH_LENGTH_MIX)
           : length
         const width = effLen * BONE_WIDTH_RATIO * (this.pairIsFinger?.[i] ? FINGER_BONE_WIDTH_SCALE : 1)
-        if (focus && !focus.has(parent)) _boneScale.set(0, 0, 0)
+        if (focus && !(focus.has(bone) && focus.has(parent))) _boneScale.set(0, 0, 0)
         else _boneScale.set(width, length, width)
         _instanceMatrix.compose(_head, _quat, _boneScale)
         this.boneMesh.setMatrixAt(i, _instanceMatrix)

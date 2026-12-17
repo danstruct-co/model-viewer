@@ -5,8 +5,8 @@ import CustomSkeletonHelper from '../customSkeletonHelper'
 import ModelControl from '../modelControl'
 
 // 손가락 관절 구 (achid-web-front#2171) — 스튜디오 구간 편집의 [손 동작 편집]을 켰을 때만 손가락에도 관절 구(몸 관절의 1/3 크기)를 그리고
-// 몸 관절처럼 고르고 움직인다. 손가락에서 시작한 위치 편집(IK)의 시작 관절 후보는 손목까지다. 켜는 호출이 없는 헬퍼(비교 창·합성 미리보기·
-// 본매칭 화면)는 손가락 구가 없다
+// 몸 관절처럼 고르고 움직인다. 손가락에서 시작한 위치 편집(IK)의 시작 관절 후보는 2·3마디면 그 손가락 1마디까지(손목은 안 돈다),
+// 1마디면 손목까지다. 켜는 호출이 없는 헬퍼(비교 창·합성 미리보기·본매칭 화면)는 손가락 구가 없다
 
 function makeRig() {
   const root = new Group()
@@ -80,27 +80,43 @@ describe('손가락 관절 구', () => {
     expect(jointScale(helper, 'LeftHand')).toBeCloseTo(body, 9)
   })
 
-  it('손가락의 시작 관절 후보는 손목까지다(손목 포함) — 기본 시작 관절 = 손목', () => {
+  it('손가락 2·3마디의 시작 관절 후보는 그 손가락 1마디까지 — 기본 시작 관절 = 1마디. 1마디는 손목까지(1마디를 옮길 관절은 손목뿐)', () => {
     const { helper } = setup()
     helper.setFingerJoints(true)
     helper.setHighlightBone('LeftHandIndex3')
-    expect(helper.getIKAncestorNames()).toEqual(['LeftHandIndex2', 'LeftHandIndex1', 'LeftHand'])
+    expect(helper.getIKAncestorNames()).toEqual(['LeftHandIndex2', 'LeftHandIndex1'])
     helper.setHighlightBone('LeftHandThumb2')
-    expect(helper.getIKAncestorNames()).toEqual(['LeftHandThumb1', 'LeftHand'])
+    expect(helper.getIKAncestorNames()).toEqual(['LeftHandThumb1'])
+    helper.setHighlightBone('LeftHandIndex1')
+    expect(helper.getIKAncestorNames()).toEqual(['LeftHand'])
   })
 
-  it('손가락 끝을 끌어도 손목 위(아래팔·위팔·어깨·척추)는 안 돈다', () => {
+  it('손가락 끝을 끌어도 손목과 그 위(아래팔·위팔·어깨·척추)는 안 돈다', () => {
     const { helper, bones } = setup()
     helper.setFingerJoints(true)
     helper.setGizmoMode('move')
     helper.setHighlightBone('LeftHandIndex3')
-    const above = ['LeftForeArm', 'LeftArm', 'LeftShoulder', 'Spine1', 'Spine'].map((name) => [name, quatOf(bones[name])] as const)
+    const above = ['LeftHand', 'LeftForeArm', 'LeftArm', 'LeftShoulder', 'Spine1', 'Spine'].map((name) => [name, quatOf(bones[name])] as const)
     const index1Before = quatOf(bones.LeftHandIndex1)
     const tip = bones.LeftHandIndex3.getWorldPosition(new Vector3())
     helper.setTargetWorld(tip.clone().add(new Vector3(0, -0.03, 0.01)))
     helper.updateIKHold()
     for (const [name, before] of above) expect(angleDeg(quatOf(bones[name]), before), name).toBeLessThan(1e-6)
     expect(angleDeg(quatOf(bones.LeftHandIndex1), index1Before)).toBeGreaterThan(0.5)
+  })
+
+  it('손가락 1마디를 끌면 손목이 돈다(손목 위는 그대로)', () => {
+    const { helper, bones } = setup()
+    helper.setFingerJoints(true)
+    helper.setGizmoMode('move')
+    helper.setHighlightBone('LeftHandIndex1')
+    const handBefore = quatOf(bones.LeftHand)
+    const foreArmBefore = quatOf(bones.LeftForeArm)
+    const knuckle = bones.LeftHandIndex1.getWorldPosition(new Vector3())
+    helper.setTargetWorld(knuckle.clone().add(new Vector3(0, -0.02, 0)))
+    helper.updateIKHold()
+    expect(angleDeg(quatOf(bones.LeftHand), handBefore)).toBeGreaterThan(0.5)
+    expect(angleDeg(quatOf(bones.LeftForeArm), foreArmBefore)).toBeLessThan(1e-6)
   })
 
   it('몸 관절의 시작 관절 후보는 손가락을 켜도 그대로다', () => {

@@ -9,7 +9,7 @@ import ModelControl from '../modelControl'
 // - 손가락은 무릎처럼 굽힘 한 축(손바닥 쪽 0~90°, 손등 쪽으로는 0° 에서 멈춤), 1마디(MCP)는 벌림 ±15°(엄지 뿌리는 ±30°).
 //   축은 프런트가 레스트(T) 자세로 잡아 넘긴다(handPose.buildHandFrames) — 뷰어는 기존 무릎 hinge 클램프를 그대로 쓴다.
 //   IK 끌기·회전 둘 다 그 안이다.
-// - [선택된 관절만 보기]: 고른 관절과 그 아래 하이어라키의 관절 구·뼈만 보이고, 나머지는 안 보이고 클릭도 안 된다.
+// - [선택된 관절만 보기]: 고른 관절과 그 위 조상 줄(하이어라키 루트까지)의 관절 구·뼈만 보이고 클릭된다. 자식·나머지는 안 보이고 클릭도 안 된다.
 // - 손가락 뼈 사각뿔의 넓은 쪽 폭은 몸 뼈 식의 절반.
 
 const DEG = Math.PI / 180
@@ -157,10 +157,7 @@ describe('손가락 제약 — IK 끌기·회전', () => {
       helper.setTargetWorld(tip.clone().add(new Vector3(-0.02, 0.03 * dirY, 0)))
       helper.updateIKHold()
       scene.updateMatrixWorld(true)
-      expect(
-        Math.max(flexOf(bone('LeftHandIndex1').quaternion), flexOf(bone('LeftHandIndex2').quaternion), -flexOf(bone('LeftHand').quaternion)) / DEG,
-        `dirY ${dirY}`
-      ).toBeGreaterThan(1)
+      expect(Math.max(flexOf(bone('LeftHandIndex1').quaternion), flexOf(bone('LeftHandIndex2').quaternion)) / DEG, `dirY ${dirY}`).toBeGreaterThan(1)
       expect(bone('LeftHandIndex3').quaternion.angleTo(before), `dirY ${dirY}`).toBeLessThan(1e-6)
     }
   })
@@ -228,37 +225,36 @@ const instanceScale = (mesh: InstancedMesh, index: number) => {
 }
 
 describe('선택된 관절만 보기', () => {
-  it('켜면 고른 관절과 그 아래만 관절 구·뼈가 보이고, 나머지는 안 보이고 클릭도 안 된다. 끄면 원래대로', () => {
+  it('켜면 고른 관절과 그 위 조상 줄(하이어라키 루트까지)만 관절 구·뼈가 보이고 클릭된다 — 자식·나머지는 안 보이고 클릭도 안 된다. 끄면 원래대로', () => {
     const { helper, scene } = setup()
-    helper.setHighlightBone('LeftHandIndex1')
+    helper.setHighlightBone('LeftHandIndex2')
     helper.setFocusSelected(true)
     scene.updateMatrixWorld(true)
     const { jointMesh, jointBones, boneMesh, filteredPairs } = internals(helper)
-    const subtree = new Set(['LeftHandIndex1', 'LeftHandIndex2', 'LeftHandIndex3'])
+    const line = new Set(['LeftHandIndex2', 'LeftHandIndex1', 'LeftHand', 'LeftForeArm', 'LeftArm', 'LeftShoulder', 'Spine', 'Hips'])
     jointBones!.forEach((bone, i) => {
       const s = instanceScale(jointMesh!, i).x
-      if (subtree.has(bone.name)) expect(s, bone.name).toBeGreaterThan(0)
-      else expect(s, bone.name).toBe(0)
+      if (line.has(bone.name)) expect(s, bone.name).toBeGreaterThan(0)
+      else expect(s, bone.name).toBe(0) // 자식(Index3)·엄지
     })
     filteredPairs!.forEach(([bone, parent], i) => {
       const s = instanceScale(boneMesh!, i).y
-      // 뼈는 머리(부모)가 하이어라키 안일 때만 — 고른 관절 위 뼈(LeftHand → Index1)는 안 보인다
-      if (subtree.has(parent.name)) expect(s, `${parent.name}→${bone.name}`).toBeGreaterThan(0)
+      // 뼈는 두 끝이 다 조상 줄일 때만 — 고른 관절 아래 뼈(Index2 → Index3)·엄지 뼈는 안 보인다
+      if (line.has(bone.name) && line.has(parent.name)) expect(s, `${parent.name}→${bone.name}`).toBeGreaterThan(0)
       else expect(s, `${parent.name}→${bone.name}`).toBe(0)
     })
-    // 클릭(레이캐스트) — 보이는 손가락 구만 맞는다
-    const camera = new PerspectiveCamera(50, 1, 0.01, 100)
-    const hand = new Vector3()
-    ;(scene.getObjectByName('LeftHand') as Bone).getWorldPosition(hand)
-    camera.position.set(hand.x, hand.y, hand.z + 0.4)
-    camera.lookAt(hand)
-    camera.updateMatrixWorld()
-    const rc = new Raycaster()
-    rc.set(camera.position, hand.clone().sub(camera.position).normalize())
-    expect(helper.pickJoint(rc)).toBeNull()
+    // 클릭(레이캐스트) — 보이는 조상(손목)은 맞고, 숨은 자식(Index3)은 안 맞는다
+    const rayAt = (name: string) => {
+      const p = (scene.getObjectByName(name) as Bone).getWorldPosition(new Vector3())
+      const rc = new Raycaster()
+      rc.set(p.clone().add(new Vector3(0, 0, 0.4)), new Vector3(0, 0, -1))
+      return rc
+    }
+    expect(helper.pickJoint(rayAt('LeftHand'))?.name).toBe('LeftHand')
+    expect(helper.pickJoint(rayAt('LeftHandIndex3'))).toBeNull()
     helper.setFocusSelected(false)
     scene.updateMatrixWorld(true)
-    expect(helper.pickJoint(rc)?.name).toBe('LeftHand')
+    expect(helper.pickJoint(rayAt('LeftHandIndex3'))?.name).toBe('LeftHandIndex3')
     jointBones!.forEach((bone, i) => expect(instanceScale(jointMesh!, i).x, bone.name).toBeGreaterThan(0))
   })
 
