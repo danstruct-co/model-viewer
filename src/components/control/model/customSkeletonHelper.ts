@@ -1,4 +1,4 @@
-import { HINGE_MAX_BEND, captureHingeState, solveChain, walkIKChain, type HingeState } from './ikSolver'
+import { HINGE_MAX_BEND, captureHingeState, clampToHinge, fingerHingeState, solveChain, walkIKChain, type FingerLimit, type HingeState } from './ikSolver'
 import {
   Bone,
   BufferGeometry,
@@ -57,6 +57,11 @@ const HIPS_JOINT_COLOR = new Color(0xee46bc)
 const JOINT_HOVER_SCALE = 2.0 // 관절 호버 확대 배율 (피킹 옵트인)
 // 손가락 관절 구 크기 — 몸 관절의 1/3 (achid-web-front#2171, 스튜디오 구간 편집의 [손 동작 편집])
 const FINGER_JOINT_SCALE = 1 / 3
+// 손가락 뼈 사각뿔의 넓은 쪽 폭 — 몸 뼈 식의 절반 (achid-web-front#2171, 손가락 조작이 뼈에 가려 어렵다)
+const FINGER_BONE_WIDTH_SCALE = 0.5
+
+/** 손가락 관절 제약 축 — 프런트가 레스트(T) 자세에서 잡아 넘긴다 */
+export type SkeletonFingerLimit = FingerLimit
 // 기즈모 드래그 계산 버퍼 (종원 2026-09-14)
 const _rotDelta = new Quaternion()
 const _rotLocal = new Quaternion()
@@ -207,6 +212,12 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
   private fingerBones: Bone[] = []
   /** 지금 구가 있는 손가락 관절 — 비었으면 꺼짐 */
   private fingerJointSet = new Set<Object3D>()
+  /** 손가락 관절 제약 축(본별) — 받은 손가락만 굽힘 0~90°·1마디 벌림 한계. 없으면 손가락은 제약 없이 돈다 */
+  private fingerLimits = new Map<Object3D, SkeletonFingerLimit>()
+  /** [선택된 관절만 보기] — 켜면 고른 관절과 그 아래 하이어라키만 관절 구·뼈가 보이고 고를 수 있다 */
+  private focusSelected = false
+  /** 회전 드래그 중인 손가락 관절의 hinge 상태 — 회전도 굽힘 범위 안으로 */
+  private rotateLimit?: HingeState
   private boneMesh?: InstancedMesh
   private highlightBone?: Bone
   private moveGizmo?: MoveGizmo
@@ -443,6 +454,32 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
   /** 손가락 관절 구 (achid-web-front#2171 — 스튜디오 구간 편집의 [손 동작 편집]) — 켜면 손가락 본에도 관절 구(몸 관절의 1/3 크기)를 그리고
    *  몸 관절처럼 고르고 움직인다. 손가락에서 시작한 IK 의 시작 관절 후보는 손목까지다(walkIKAncestors). 끄면 몸 관절만 — 고른 관절이 손가락이면 푼다.
    *  기본은 꺼짐이고 켜는 곳은 스튜디오 메인 뷰어 하나다(비교 창·합성 미리보기는 부르지 않는다) */
+  /** 손가락 관절 제약 축 (achid-web-front#2171) — 받은 손가락은 IK 끌기·회전 모두 굽힘 0~90°(손등 쪽은 곧게 편 데까지), 1마디는 벌림 한계.
+   *  축은 프런트가 레스트(T) 자세에서 잡는다(handPose.buildHandFrames). null 이면 제약 없음 */
+  setFingerLimits(limits: SkeletonFingerLimit[] | null) {
+    this.fingerLimits.clear()
+    for (const limit of limits ?? []) {
+      const bone = this.bones.find((b) => b.name === limit.name)
+      if (bone) this.fingerLimits.set(bone, limit)
+    }
+  }
+
+  /** [선택된 관절만 보기] (achid-web-front#2171) — 켜면 고른 관절과 그 아래 하이어라키만 관절 구·뼈를 그리고 고를 수 있다. 고른 관절이 없으면 전부 */
+  setFocusSelected(on: boolean) {
+    this.focusSelected = on
+    this.hoverIndex = null
+  }
+
+  /** 선택만 보기의 하이어라키(고른 관절 + 자손) — 꺼져 있거나 고른 관절이 없으면 null(전부) */
+  private focusSubtree(): Set<Object3D> | null {
+    if (!this.focusSelected || !this.highlightBone) return null
+    const subtree = new Set<Object3D>()
+    this.highlightBone.traverse((o) => {
+      subtree.add(o)
+    })
+    return subtree
+  }
+
   setFingerJoints(on: boolean) {
     if (!this.bodyJointBones || this.fingerBones.length === 0 || on === this.fingerJointSet.size > 0) return
     this.fingerJointSet = new Set<Object3D>(on ? this.fingerBones : [])
@@ -606,12 +643,16 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
    *  축 = 부모뼈×자식뼈(굽힘 평면 법선)를 관절 로컬로. 직선 rest 폴백 = 자식뼈에 수직인 축 */
   private captureHingeState() {
     const pairs = this.filteredPairs
-    if (!pairs || this.hingeBoneSet.size === 0) {
-      this.hingeState.clear()
-      return
-    }
+    this.hingeState.clear()
     // 자식 = 매핑된 사지 연속 본 (팔꿈치→손, 무릎→발)
-    captureHingeState(this.hingeState, this.hingeBoneSet, (joint) => pairs.find(([, p]) => p === joint)?.[0], this.kneeBones)
+    if (pairs && this.hingeBoneSet.size > 0) {
+      captureHingeState(this.hingeState, this.hingeBoneSet, (joint) => pairs.find(([, p]) => p === joint)?.[0], this.kneeBones)
+    }
+    // 손가락 — 같은 hinge 클램프를 받은 레스트 축으로 (achid-web-front#2171). 손가락 구가 켜진 동안만
+    for (const bone of Array.from(this.fingerJointSet)) {
+      const limit = this.fingerLimits.get(bone)
+      if (limit) this.hingeState.set(bone, fingerHingeState(bone as Bone, limit))
+    }
   }
 
   /** 관절 구 레이캐스트 피킹 — 맞은 관절의 본명/인덱스/잠금여부 (2026-09-08 릭 선택 연동).
@@ -620,6 +661,7 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
   pickJoint(raycaster: import('three').Raycaster): { name: string; index: number; locked: boolean } | null {
     const jointBones = this.jointBones
     if (!this.jointMesh || !jointBones) return null
+    // 선택만 보기로 숨긴 관절은 크기 0 이라 광선에 안 맞는다(updateMatrixWorld) — 따로 거르지 않는다
     const hits = raycaster.intersectObject(this.jointMesh, false).filter((h) => h.instanceId != null)
     // 겹친 구 중 선택 가능한 관절 우선 — 멀리서 보면 hips 구가 앞쪽 잠금 관절(허벅지) 구에 가려 클릭이 허벅지로 잡혀 hips 를 못
     // 골랐다 (종원 2026-09-15, Serenade 실측: 툴팁 "Left Up Leg — 편집 불가"). 전부 잠금이면 가장 앞 구(툴팁용)
@@ -746,6 +788,8 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
     if (index < 0 || !base) return false
     this.releaseTargetKeepPose()
     this.captureFootLock()
+    const fingerLimit = this.fingerJointSet.has(bone) ? this.fingerLimits.get(bone) : undefined
+    this.rotateLimit = fingerLimit ? fingerHingeState(bone, fingerLimit) : undefined
     this.rotateDrag = {
       base,
       index,
@@ -768,6 +812,8 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
     }
     _rotLocal.copy(drag.parentWorld).invert().multiply(_rotDelta).multiply(drag.parentWorld).multiply(drag.local0)
     _rotLocal.normalize()
+    // 손가락은 회전도 굽힘 범위 안 — 손등 쪽으로는 곧게 편 데서 멈춘다 (achid-web-front#2171)
+    if (this.rotateLimit) clampToHinge(_rotLocal, this.rotateLimit, _rotLocal)
     const pose = drag.base.slice()
     _rotLocal.toArray(pose, drag.index * 4)
     this.applyPose(pose)
@@ -1158,7 +1204,8 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
     // 회전 모드는 ikFrozenPose 로 직접 돌리므로 여기를 안 탄다.
     // 예외 = hinge(팔꿈치·무릎)를 직접 잡은 경우: 아래팔 방향을 월드에 고정하면 위팔이 돌 때 굽힘이 평면 밖으로 나가고
     // 역굽힘이 생긴다(하네스 −13.9°, 파트라슈 리뷰 2026-09-30) → 예전처럼 부모를 따라간다(굽힘각 유지)
-    const keepEffectorWorld = !this.hingeBoneSet.has(this.highlightBone)
+    // 손가락 마디도 hinge 다 — 월드 방향을 지키면 말아 쥘 때 끝 마디가 손등 쪽으로 꺾였다(스튜디오 확인 DIP −113.6°, achid-web-front#2171)
+    const keepEffectorWorld = !this.hingeBoneSet.has(this.highlightBone) && !this.fingerJointSet.has(this.highlightBone)
     if (keepEffectorWorld) {
       this.highlightBone.updateWorldMatrix(true, false)
       this.highlightBone.matrixWorld.decompose(_pinPos, _effQuat, _pinScale)
@@ -1348,6 +1395,8 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
     // 롤(축 회전)은 방향만으로는 정의 불가 — setFromUnitVectors 는 하향 본(허벅지)에서 180°
     // 특이점 근처라 프레임마다 빙빙 돈다(종원 제보 2026-09-08). 부모 관절 world 회전의 X축을
     // 롤 기준으로 삼아 안정 프레임을 만든다(부모가 트위스트하면 본도 따라 도는 Blender 감).
+    // 선택만 보기 — 하이어라키 밖 관절 구·뼈는 크기 0 (achid-web-front#2171)
+    const focus = this.focusSubtree()
     if (this.boneMesh) {
       let sumLen = 0
       for (let i = 0; i < this.filteredPairs.length; i++) {
@@ -1379,8 +1428,9 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
         const effLen = this.avgBoneLength
           ? length * BONE_WIDTH_LENGTH_MIX + this.avgBoneLength * (1 - BONE_WIDTH_LENGTH_MIX)
           : length
-        const width = effLen * BONE_WIDTH_RATIO
-        _boneScale.set(width, length, width)
+        const width = effLen * BONE_WIDTH_RATIO * (this.pairIsFinger?.[i] ? FINGER_BONE_WIDTH_SCALE : 1)
+        if (focus && !focus.has(parent)) _boneScale.set(0, 0, 0)
+        else _boneScale.set(width, length, width)
         _instanceMatrix.compose(_head, _quat, _boneScale)
         this.boneMesh.setMatrixAt(i, _instanceMatrix)
       }
@@ -1397,7 +1447,9 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
       for (let i = 0; i < this.jointBones.length; i++) {
         _boneMatrix.multiplyMatrices(_matrixWorldInv, this.jointBones[i].matrixWorld)
         _vector.setFromMatrixPosition(_boneMatrix)
-        const js = (i === this.hoverIndex ? s * JOINT_HOVER_SCALE : s) * (this.fingerJointSet.has(this.jointBones[i]) ? FINGER_JOINT_SCALE : 1)
+        const shown = !focus || focus.has(this.jointBones[i])
+        const size = (i === this.hoverIndex ? s * JOINT_HOVER_SCALE : s) * (this.fingerJointSet.has(this.jointBones[i]) ? FINGER_JOINT_SCALE : 1)
+        const js = shown ? size : 0
         _instanceMatrix.makeScale(js, js, js).setPosition(_vector)
         this.jointMesh.setMatrixAt(i, _instanceMatrix)
       }

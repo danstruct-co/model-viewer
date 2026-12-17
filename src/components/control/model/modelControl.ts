@@ -2,6 +2,7 @@ import { Box3, MeshStandardMaterial, Object3D, SkinnedMesh, Vector3, type Mesh }
 import CustomSkeletonHelper, {
   holdRootEdit,
   type SkeletonBoneFilter,
+  type SkeletonFingerLimit,
   type SkeletonGizmoMode,
   type SkeletonGizmoSpace,
   type SkeletonPositionTarget,
@@ -33,6 +34,8 @@ export default class ModelControl {
   private skeletonIKRootName: string | null = null
   private skeletonFootLock = false
   private skeletonFingerJoints = false
+  private skeletonFingerLimits: SkeletonFingerLimit[] | null = null
+  private skeletonFocusSelected = false
   /** 관절 피킹(호버/클릭/기즈모 드래그) 허용 — 스튜디오 모션 편집 모드 게이트 (종원 2026-09-09).
    *  기본 true: onJointPick 을 넘기는 소비자(스튜디오)가 모드에 맞춰 직접 토글한다 */
   skeletonPickEnabled = true
@@ -268,6 +271,8 @@ export default class ModelControl {
     this.skeletonHelper.setRootEditing(this.rootEditing)
     // 손가락 관절 구 — 하이라이트보다 먼저(고른 관절이 손가락이면 그 구가 있어야 체인이 손목까지로 걸린다)
     this.skeletonHelper.setFingerJoints(this.skeletonFingerJoints)
+    this.skeletonHelper.setFingerLimits(this.skeletonFingerLimits)
+    this.skeletonHelper.setFocusSelected(this.skeletonFocusSelected)
     // 토글 재생성에도 선택 하이라이트 유지 (종원 2026-09-08 릭 선택 연동)
     if (this.skeletonHighlightName) this.skeletonHelper.setHighlightBone(this.skeletonHighlightName)
     if (this.skeletonIKRootName) this.skeletonHelper.setIKRoot(this.skeletonIKRootName)
@@ -302,6 +307,18 @@ export default class ModelControl {
   setSkeletonFingerJoints(on: boolean) {
     this.skeletonFingerJoints = on
     this.skeletonHelper?.setFingerJoints(on)
+  }
+
+  /** 손가락 관절 제약 축 (achid-web-front#2171) — 받은 손가락은 IK 끌기·회전 모두 굽힘 0~90°, 1마디 벌림 한계. 헬퍼를 다시 만들어도 이어진다 */
+  setSkeletonFingerLimits(limits: SkeletonFingerLimit[] | null) {
+    this.skeletonFingerLimits = limits
+    this.skeletonHelper?.setFingerLimits(limits)
+  }
+
+  /** [선택된 관절만 보기] (achid-web-front#2171) — 고른 관절과 그 아래만 관절 구·뼈를 그리고 고를 수 있다. 헬퍼를 다시 만들어도 이어진다 */
+  setSkeletonFocusSelected(on: boolean) {
+    this.skeletonFocusSelected = on
+    this.skeletonHelper?.setFocusSelected(on)
   }
 
   /** 이동 기즈모를 위아래 화살표 하나로 — 위치 편집(원점·캐릭터)과 모션 편집의 Hips 이동이 화면(월드) Y 로만 움직인다 (종원 2026-10-13 제자리 모션) */
