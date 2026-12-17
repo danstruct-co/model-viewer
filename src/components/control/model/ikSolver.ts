@@ -1,6 +1,7 @@
 // IK 풀이 계산 — CCD 한 스텝, 2-bone 해석 굽힘, hinge(팔꿈치·무릎) 단일축 제약 (achid-web-front#2058, customSkeletonHelper 에서 가름).
 // 뼈(Bone)와 목표 위치만 다룬다. 기즈모·레이캐스트·표시 메시를 모른다 — 화면 없이(서버·테스트) 같은 풀이를 쓸 수 있다. 식은 옮기기 전 그대로다.
 import { Matrix4, Quaternion, Vector3, type Bone, type Object3D } from 'three'
+import { decomposeFinger, recomposeFinger, type FingerAxes } from './fingerDof'
 
 const IK_ITERATIONS = 8
 // CCD 스텝 안정화 (2026-09-30, 하네스 ikStability.test.ts 실측): 감쇠 없는 setFromUnitVectors 는 타겟이 관절을 지나거나
@@ -32,7 +33,34 @@ const _hgWorldQ = new Quaternion()
 const _WORLD_Z = new Vector3(0, 0, 1)
 const _WORLD_X = new Vector3(1, 0, 0)
 
-export type HingeState = { axisLocal: Vector3; refQuat: Quaternion; bendRef: number; hyperExtend: number }
+// 손가락 (achid-web-front#2171) — 무릎처럼 굽힘 한 축: 손바닥 쪽 0~90°, 손등 쪽은 곧게 편 데까지. 1마디(MCP)는 벌림도 조금(엄지 뿌리는 더 넓게) —
+// 벌림은 회전 기즈모(clampToHinge)로만, IK 끌기는 굽힘 한 축(사양)
+export const FINGER_MAX_BEND = (90 * Math.PI) / 180
+export const FINGER_SPREAD_LIMIT = (15 * Math.PI) / 180
+export const THUMB_SPREAD_LIMIT = (30 * Math.PI) / 180
+
+/** maxBend 가 없으면 HINGE_MAX_BEND. axes 는 손가락 관절만(굽힘·벌림·비틀림 축 — 스토어 손 합성과 같은 분해), spread* 는 1마디(MCP)만 — 지금 벌림각·벌림 한계 */
+export type HingeState = {
+  axisLocal: Vector3
+  refQuat: Quaternion
+  bendRef: number
+  hyperExtend: number
+  maxBend?: number
+  axes?: FingerAxes
+  spreadRef?: number
+  spreadLimit?: number
+}
+
+/** 손가락 관절 하나의 해부학 축 — 프런트가 레스트(T) 자세에서 잡아 넘긴다(handPose.buildHandFrames). 축은 본 로컬, 각은 라디안.
+ *  +flex = 손바닥 쪽 굽힘. segment 0 = 1마디(MCP) */
+export type FingerLimit = FingerAxes & {
+  name: string
+  segment: 0 | 1 | 2
+  thumb: boolean
+  flexRest: number
+  spreadRest: number
+  restLocal: [number, number, number, number]
+}
 
 /** hinge 관절의 기준 대비 굽힘축 twist 각(부호, (-π, π]). 2·atan2(v·axis, w) 는 w<0(음의 이중 표현)이면 ±2π 어긋나므로 감는다 */
 function hingeTwist(joint: Bone, hs: HingeState): number {
@@ -50,7 +78,39 @@ function hingeMinTwist(hs: HingeState) {
 }
 
 function hingeMaxTwist(hs: HingeState) {
-  return Math.max(0, HINGE_MAX_BEND - hs.bendRef)
+  return Math.max(0, (hs.maxBend ?? HINGE_MAX_BEND) - hs.bendRef)
+}
+
+const _fgRel = new Quaternion()
+
+/** 손가락 관절의 hinge 상태 — 무릎과 같은 클램프(applyHingeConstraint·ccdStep·bendHingeForReach)를 그대로 탄다 (achid-web-front#2171).
+ *  축은 받은 레스트 축(직선 손가락에서도 손바닥 쪽이 정해진다), 기준 = 지금 회전. 지금 굽힘·벌림은 스토어 손 합성과 같은 분해(decomposeFinger)로
+ *  잰 레스트 대비 + 레스트 각(flexRest·spreadRest 와 같은 정의). 이미 손등 쪽으로 젖혀 있던 관절은 그 자리까지만 허용(첫 조작에 0° 로 튀지 않게) */
+export function fingerHingeState(bone: Bone, limit: FingerLimit): HingeState {
+  const axes: FingerAxes = { flexAxis: limit.flexAxis, spreadAxis: limit.spreadAxis, twistAxis: limit.twistAxis }
+  const now = decomposeFinger(_fgRel.set(...limit.restLocal).invert().multiply(bone.quaternion), axes)
+  const bendRef = limit.flexRest + now.flex
+  const axisLocal = new Vector3(...limit.flexAxis).normalize()
+  const hs: HingeState = { axisLocal, refQuat: bone.quaternion.clone(), bendRef, hyperExtend: Math.max(0, -bendRef), maxBend: FINGER_MAX_BEND, axes }
+  if (limit.segment === 0) {
+    hs.spreadRef = limit.spreadRest + now.spread
+    hs.spreadLimit = limit.thumb ? THUMB_SPREAD_LIMIT : FINGER_SPREAD_LIMIT
+  }
+  return hs
+}
+
+/** 회전 기즈모용 — 원하는 로컬 회전 local 을 손가락 범위 안으로 (out 은 local 과 같아도 된다). 기준(드래그 시작) 대비 회전을 같은 분해로
+ *  굽힘·벌림·비틀림으로 나눠, 굽힘은 hinge 한계로·벌림은 1마디만 한계로(2·3마디는 0) 자르고 비틀림은 지운다. 이미 한계 밖이던 벌림은 그 자리까지만 */
+export function clampToHinge(local: Quaternion, hs: HingeState, out: Quaternion): Quaternion {
+  const axes = hs.axes!
+  const want = decomposeFinger(_fgRel.copy(hs.refQuat).invert().multiply(local), axes)
+  const flex = Math.min(hingeMaxTwist(hs), Math.max(hingeMinTwist(hs), want.flex))
+  let spread = 0
+  if (hs.spreadLimit !== undefined) {
+    const spreadRef = hs.spreadRef ?? 0
+    spread = Math.min(Math.max(hs.spreadLimit - spreadRef, 0), Math.max(Math.min(-hs.spreadLimit - spreadRef, 0), want.spread))
+  }
+  return out.copy(hs.refQuat).multiply(recomposeFinger({ flex, spread, twist: 0 }, axes))
 }
 
 /** 원 위 두 각의 거리 [0, π] */
@@ -146,7 +206,10 @@ export function solveChain(hingeState: HingeStates, chain: Bone[], effectorBone:
     for (let i = 0; i < chain.length; i++) {
       const joint = chain[i]
       const hs = hingeState.get(joint)
-      if (hs && i + 1 < chain.length) {
+      // 거리로 굽힘(코사인 법칙)은 부모가 아무 쪽으로나 겨눌 수 있을 때만 맞다(팔꿈치→어깨, 무릎→엉덩이). 부모도 hinge 면(손가락 2마디→1마디)
+      // 부모가 그 평면 밖·한계 밖으로 못 돌아, 거리 맞추려 접은 굽힘이 목표 반대쪽에 남았다(손등 쪽으로 끈 손가락이 손바닥 쪽으로 86°,
+      // achid-web-front#2171) → 그런 관절은 hinge CCD(평면 각 + 한계)로 직접 겨눈다
+      if (hs && i + 1 < chain.length && !hingeState.has(chain[i + 1])) {
         bendHingeForReach(joint, hs, chain[i + 1], effectorBone, targetWorld)
         continue // 이어서 부모 관절이 swing
       }
