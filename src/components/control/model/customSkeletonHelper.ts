@@ -464,7 +464,7 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
    *  몸 관절처럼 고르고 움직인다. 손가락에서 시작한 IK 의 시작 관절 후보는 2·3마디면 그 손가락 1마디까지, 1마디면 손목까지다(walkIKAncestors).
    *  끄면 몸 관절만 — 고른 관절이 손가락이면 푼다.
    *  기본은 꺼짐이고 켜는 곳은 스튜디오 메인 뷰어 하나다(비교 창·합성 미리보기는 부르지 않는다) */
-  /** 손가락 관절 제약 축 (achid-web-front#2171) — 받은 손가락은 IK 끌기·회전 모두 굽힘 0~90°(손등 쪽은 곧게 편 데까지), 1마디는 벌림 한계.
+  /** 손가락 관절 제약 축 (achid-web-front#2171) — 받은 손가락은 IK 끌기·회전 모두 굽힘 0~90°(손등 쪽은 곧게 편 데까지). 옆 벌림은 회전으로만(1마디, 한계 안) — 끌기는 굽힘 한 축.
    *  축은 프런트가 레스트(T) 자세에서 잡는다(handPose.buildHandFrames). null 이면 제약 없음 */
   setFingerLimits(limits: SkeletonFingerLimit[] | null) {
     this.fingerLimits.clear()

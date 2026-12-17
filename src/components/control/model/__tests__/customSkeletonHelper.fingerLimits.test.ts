@@ -2,6 +2,7 @@ import { Bone, Group, Matrix4, PerspectiveCamera, Quaternion, Raycaster, Scene, 
 import { describe, expect, it } from 'vitest'
 import type CoreNodeFinder from '../../../../coreNodeFinder/coreNodeFinder'
 import CustomSkeletonHelper, { type SkeletonFingerLimit } from '../customSkeletonHelper'
+import { recomposeFinger } from '../fingerDof'
 import { FINGER_MAX_BEND, FINGER_SPREAD_LIMIT, THUMB_SPREAD_LIMIT, clampToHinge, fingerHingeState } from '../ikSolver'
 import ModelControl from '../modelControl'
 
@@ -51,6 +52,7 @@ const limit = (name: string, segment: 0 | 1 | 2, thumb = false): SkeletonFingerL
   thumb,
   flexAxis: [0, 0, -1],
   spreadAxis: [0, 1, 0],
+  twistAxis: [1, 0, 0],
   flexRest: 0,
   spreadRest: 0,
   restLocal: [0, 0, 0, 1],
@@ -112,6 +114,17 @@ describe('손가락 hinge 클램프(순수 함수)', () => {
     expect(spreadOf(clampToHinge(spread(25), state(0, true), new Quaternion()))).toBeCloseTo(25, 3)
     expect(spreadOf(clampToHinge(spread(40), state(0, true), new Quaternion()))).toBeCloseTo(THUMB_SPREAD_LIMIT / DEG, 3)
     expect(flexOf(clampToHinge(flexed(-15), state(0), new Quaternion())) / DEG).toBeCloseTo(0, 3)
+  })
+
+  // 굽힘·벌림은 스토어 손 합성과 같은 분해(fingerDof — 비틀림을 먼저 빼고 굽힘·벌림 축에 투영)로 잰다. 따로 짠 식(굽힘축 둘레 각·
+  // 비틀림 섞인 회전 벡터)은 비틀림·벌림이 있는 1마디(손 동작 합성 뒤 등)에서 스토어 flexRest 와 정의가 갈렸다
+  it('지금 굽힘·벌림은 손 합성과 같은 분해로 잰다 — 비틀림·벌림이 섞인 1마디도 recompose 로 만든 각이 그대로 나온다', () => {
+    const bone = new Bone()
+    const j = limit('x', 0)
+    bone.quaternion.copy(recomposeFinger({ flex: 30 * DEG, spread: 10 * DEG, twist: 25 * DEG }, j))
+    const hs = fingerHingeState(bone, j)
+    expect(hs.bendRef / DEG).toBeCloseTo(30, 6)
+    expect(hs.spreadRef! / DEG).toBeCloseTo(10, 6)
   })
 
   it('이미 손등 쪽으로 젖혀 있던 관절은 그 자리에서 더 못 젖힌다(첫 조작에 튀지 않게)', () => {

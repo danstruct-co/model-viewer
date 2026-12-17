@@ -269,7 +269,7 @@ export default class ModelControl {
     this.skeletonHelper.setPositionTarget(this.positionTarget)
     this.skeletonHelper.setRootMoveYOnly(this.rootMoveYOnly)
     this.skeletonHelper.setRootEditing(this.rootEditing)
-    // 손가락 관절 구 — 하이라이트보다 먼저(고른 관절이 손가락이면 그 구가 있어야 체인이 손목까지로 걸린다)
+    // 손가락 관절 구 — 하이라이트보다 먼저(고른 관절이 손가락이면 그 구가 있어야 손가락 체인 규칙 — 2·3마디는 그 손가락 1마디, 1마디는 손목까지 — 으로 걸린다)
     this.skeletonHelper.setFingerJoints(this.skeletonFingerJoints)
     this.skeletonHelper.setFingerLimits(this.skeletonFingerLimits)
     this.skeletonHelper.setFocusSelected(this.skeletonFocusSelected)
