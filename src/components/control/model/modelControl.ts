@@ -315,7 +315,7 @@ export default class ModelControl {
     this.skeletonHelper?.setFingerLimits(limits)
   }
 
-  /** [선택된 관절만 보기] (achid-web-front#2171) — 고른 관절과 그 위 조상 줄만 관절 구·뼈를 그리고 고를 수 있다. 헬퍼를 다시 만들어도 이어진다 */
+  /** [선택된 관절만 보기] (achid-web-front#2171) — 시작 관절부터 고른 관절까지만 관절 구·뼈를 그리고 고를 수 있다. 헬퍼를 다시 만들어도 이어진다 */
   setSkeletonFocusSelected(on: boolean) {
     this.skeletonFocusSelected = on
     this.skeletonHelper?.setFocusSelected(on)

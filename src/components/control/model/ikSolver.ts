@@ -230,7 +230,10 @@ export function solveChain(hingeState: HingeStates, chain: Bone[], effectorBone:
     for (let i = 0; i < chain.length; i++) {
       const joint = chain[i]
       const hs = hingeState.get(joint)
-      if (hs && i + 1 < chain.length) {
+      // 거리로 굽힘(코사인 법칙)은 부모가 아무 쪽으로나 겨눌 수 있을 때만 맞다(팔꿈치→어깨, 무릎→엉덩이). 부모도 hinge 면(손가락 2마디→1마디)
+      // 부모가 그 평면 밖·한계 밖으로 못 돌아, 거리 맞추려 접은 굽힘이 목표 반대쪽에 남았다(손등 쪽으로 끈 손가락이 손바닥 쪽으로 86°,
+      // achid-web-front#2171) → 그런 관절은 hinge CCD(평면 각 + 한계)로 직접 겨눈다
+      if (hs && i + 1 < chain.length && !hingeState.has(chain[i + 1])) {
         bendHingeForReach(joint, hs, chain[i + 1], effectorBone, targetWorld)
         continue // 이어서 부모 관절이 swing
       }

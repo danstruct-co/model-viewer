@@ -9,7 +9,7 @@ import ModelControl from '../modelControl'
 // - 손가락은 무릎처럼 굽힘 한 축(손바닥 쪽 0~90°, 손등 쪽으로는 0° 에서 멈춤), 1마디(MCP)는 벌림 ±15°(엄지 뿌리는 ±30°).
 //   축은 프런트가 레스트(T) 자세로 잡아 넘긴다(handPose.buildHandFrames) — 뷰어는 기존 무릎 hinge 클램프를 그대로 쓴다.
 //   IK 끌기·회전 둘 다 그 안이다.
-// - [선택된 관절만 보기]: 고른 관절과 그 위 조상 줄(하이어라키 루트까지)의 관절 구·뼈만 보이고 클릭된다. 자식·나머지는 안 보이고 클릭도 안 된다.
+// - [선택된 관절만 보기]: 시작 관절(IK 체인 루트)부터 고른 관절까지의 관절 구·뼈만 보이고 클릭된다. 자식·그 위 조상·나머지는 안 보이고 클릭도 안 된다.
 // - 손가락 뼈 사각뿔의 넓은 쪽 폭은 몸 뼈 식의 절반.
 
 const DEG = Math.PI / 180
@@ -146,20 +146,59 @@ describe('손가락 제약 — IK 끌기·회전', () => {
     }
   })
 
+  // 2마디 굽힘을 '1마디→목표 거리'로만 정하는 무릎 규칙은 부모(엉덩이)가 아무 쪽으로나 겨눌 수 있다는 전제다. 손가락은 부모(1마디)도 경첩이라
+  // 손등 쪽으로 못 돌아, 손등 쪽 목표가 1마디에 가까우면 2마디가 손바닥 쪽으로 크게 접힌 채 남았다(스튜디오 VRoid 66.7°, 재현 86.4°)
+  const bentStart = () => {
+    const ctx = setup()
+    ctx.bone('LeftHandIndex1').quaternion.setFromAxisAngle(new Vector3(0, 0, -1), 27 * DEG)
+    ctx.bone('LeftHandIndex2').quaternion.setFromAxisAngle(new Vector3(0, 0, -1), 16.5 * DEG)
+    ctx.scene.updateMatrixWorld(true)
+    return ctx
+  }
+  it('손가락 끝을 손등 쪽으로 끌면 손가락이 펴진 채 멈춘다 — 목표가 1마디에 가까워도 2마디를 손바닥 쪽으로 접지 않는다', () => {
+    const { helper, scene, bone } = bentStart()
+    const mcp = bone('LeftHandIndex1').getWorldPosition(new Vector3())
+    const target = mcp.clone().add(new Vector3(0.045, 0.025, 0)) // 손등(+Y) 쪽, 1마디에서 0.052(손가락 길이 0.07 보다 가깝다)
+    const before = bone('LeftHandIndex3').getWorldPosition(new Vector3()).distanceTo(target)
+    helper.setHighlightBone('LeftHandIndex3')
+    helper.setTargetWorld(target)
+    helper.updateIKHold()
+    scene.updateMatrixWorld(true)
+    expect(flexOf(bone('LeftHandIndex1').quaternion) / DEG).toBeCloseTo(0, 1)
+    expect(flexOf(bone('LeftHandIndex2').quaternion) / DEG).toBeLessThan(1)
+    expect(bone('LeftHandIndex3').getWorldPosition(new Vector3()).distanceTo(target)).toBeLessThan(before) // 끝은 목표 쪽으로 간다(못 닿아도)
+  })
+
+  it('닿을 수 있는 손바닥 쪽 목표(1마디 30°·2마디 60° 자리)면 1·2마디가 같이 굽어 끝이 목표에 닿는다', () => {
+    const { helper, scene, bone } = bentStart()
+    const mcp = bone('LeftHandIndex1').getWorldPosition(new Vector3())
+    // 1마디 30°·2마디 60° 일 때 끝 자리 — 0.04·(cos30°, −sin30°) + 0.03·(0, −1)
+    const target = mcp.clone().add(new Vector3(0.04 * Math.cos(30 * DEG), -0.04 * Math.sin(30 * DEG) - 0.03, 0))
+    helper.setHighlightBone('LeftHandIndex3')
+    helper.setTargetWorld(target)
+    helper.updateIKHold()
+    scene.updateMatrixWorld(true)
+    const mcpFlex = flexOf(bone('LeftHandIndex1').quaternion)
+    const pipFlex = flexOf(bone('LeftHandIndex2').quaternion)
+    expect(mcpFlex).toBeGreaterThanOrEqual(-1e-6)
+    expect(pipFlex / DEG).toBeGreaterThan(1)
+    expect(Math.max(mcpFlex, pipFlex)).toBeLessThanOrEqual(FINGER_MAX_BEND + 1e-6)
+    expect(bone('LeftHandIndex3').getWorldPosition(new Vector3()).distanceTo(target)).toBeLessThan(0.002)
+  })
+
   // 잡은 마디가 월드 방향을 지키면 부모가 굽는 만큼 끝 마디가 손등 쪽으로 꺾였다(스튜디오 확인: 말아 쥐기에 DIP −113.6°).
   // 팔꿈치·무릎처럼 hinge 를 직접 잡으면 부모를 따라간다(굽힘각 유지)
   it('잡은 손가락 마디는 부모를 따라간다 — 끌어도 그 마디 자신의 굽힘은 그대로(끝 마디가 손등 쪽으로 안 꺾인다)', () => {
-    for (const dirY of [+1, -1]) {
-      const { helper, scene, bone } = setup()
-      const before = bone('LeftHandIndex3').quaternion.clone()
-      helper.setHighlightBone('LeftHandIndex3')
-      const tip = bone('LeftHandIndex3').getWorldPosition(new Vector3())
-      helper.setTargetWorld(tip.clone().add(new Vector3(-0.02, 0.03 * dirY, 0)))
-      helper.updateIKHold()
-      scene.updateMatrixWorld(true)
-      expect(Math.max(flexOf(bone('LeftHandIndex1').quaternion), flexOf(bone('LeftHandIndex2').quaternion)) / DEG, `dirY ${dirY}`).toBeGreaterThan(1)
-      expect(bone('LeftHandIndex3').quaternion.angleTo(before), `dirY ${dirY}`).toBeLessThan(1e-6)
-    }
+    // 부모가 굽는 손바닥 쪽으로 끈다(손등 쪽은 손가락이 펴진 채 멈춰 부모가 안 돈다 — 위 시험)
+    const { helper, scene, bone } = setup()
+    const before = bone('LeftHandIndex3').quaternion.clone()
+    helper.setHighlightBone('LeftHandIndex3')
+    const tip = bone('LeftHandIndex3').getWorldPosition(new Vector3())
+    helper.setTargetWorld(tip.clone().add(new Vector3(-0.02, -0.03, 0)))
+    helper.updateIKHold()
+    scene.updateMatrixWorld(true)
+    expect(Math.max(flexOf(bone('LeftHandIndex1').quaternion), flexOf(bone('LeftHandIndex2').quaternion)) / DEG).toBeGreaterThan(1)
+    expect(bone('LeftHandIndex3').quaternion.angleTo(before)).toBeLessThan(1e-6)
   })
 
   it('손가락 관절을 회전 기즈모로 양쪽으로 돌려도 굽힘은 0~90° 안이다', () => {
@@ -225,37 +264,55 @@ const instanceScale = (mesh: InstancedMesh, index: number) => {
 }
 
 describe('선택된 관절만 보기', () => {
-  it('켜면 고른 관절과 그 위 조상 줄(하이어라키 루트까지)만 관절 구·뼈가 보이고 클릭된다 — 자식·나머지는 안 보이고 클릭도 안 된다. 끄면 원래대로', () => {
+  const shownJoints = (helper: CustomSkeletonHelper) => {
+    const { jointMesh, jointBones } = internals(helper)
+    return jointBones!
+      .filter((_, i) => instanceScale(jointMesh!, i).x > 0)
+      .map((b) => b.name)
+      .sort()
+  }
+  const shownBones = (helper: CustomSkeletonHelper) => {
+    const { boneMesh, filteredPairs } = internals(helper)
+    return filteredPairs!
+      .filter((_, i) => instanceScale(boneMesh!, i).y > 0)
+      .map(([b, p]) => `${p.name}>${b.name}`)
+      .sort()
+  }
+  it('켜면 시작 관절(IK 체인 루트)부터 고른 관절까지만 관절 구·뼈가 보이고 클릭된다 — 자식·그 위 조상은 안 보이고 클릭도 안 된다. 끄면 원래대로', () => {
     const { helper, scene } = setup()
-    helper.setHighlightBone('LeftHandIndex2')
+    helper.setHighlightBone('LeftHandIndex3') // 시작 관절 = 1마디
     helper.setFocusSelected(true)
     scene.updateMatrixWorld(true)
-    const { jointMesh, jointBones, boneMesh, filteredPairs } = internals(helper)
-    const line = new Set(['LeftHandIndex2', 'LeftHandIndex1', 'LeftHand', 'LeftForeArm', 'LeftArm', 'LeftShoulder', 'Spine', 'Hips'])
-    jointBones!.forEach((bone, i) => {
-      const s = instanceScale(jointMesh!, i).x
-      if (line.has(bone.name)) expect(s, bone.name).toBeGreaterThan(0)
-      else expect(s, bone.name).toBe(0) // 자식(Index3)·엄지
-    })
-    filteredPairs!.forEach(([bone, parent], i) => {
-      const s = instanceScale(boneMesh!, i).y
-      // 뼈는 두 끝이 다 조상 줄일 때만 — 고른 관절 아래 뼈(Index2 → Index3)·엄지 뼈는 안 보인다
-      if (line.has(bone.name) && line.has(parent.name)) expect(s, `${parent.name}→${bone.name}`).toBeGreaterThan(0)
-      else expect(s, `${parent.name}→${bone.name}`).toBe(0)
-    })
-    // 클릭(레이캐스트) — 보이는 조상(손목)은 맞고, 숨은 자식(Index3)은 안 맞는다
+    expect(shownJoints(helper)).toEqual(['LeftHandIndex1', 'LeftHandIndex2', 'LeftHandIndex3'])
+    expect(shownBones(helper)).toEqual(['LeftHandIndex1>LeftHandIndex2', 'LeftHandIndex2>LeftHandIndex3'])
+    helper.setHighlightBone('LeftHandIndex2')
+    scene.updateMatrixWorld(true)
+    expect(shownJoints(helper)).toEqual(['LeftHandIndex1', 'LeftHandIndex2']) // 자식(3마디)은 안 보인다
+    // 클릭(레이캐스트) — 보이는 1마디는 맞고, 숨은 3마디·손목은 안 맞는다
     const rayAt = (name: string) => {
       const p = (scene.getObjectByName(name) as Bone).getWorldPosition(new Vector3())
       const rc = new Raycaster()
       rc.set(p.clone().add(new Vector3(0, 0, 0.4)), new Vector3(0, 0, -1))
       return rc
     }
-    expect(helper.pickJoint(rayAt('LeftHand'))?.name).toBe('LeftHand')
+    expect(helper.pickJoint(rayAt('LeftHandIndex1'))?.name).toBe('LeftHandIndex1')
     expect(helper.pickJoint(rayAt('LeftHandIndex3'))).toBeNull()
+    expect(helper.pickJoint(rayAt('LeftHand'))).toBeNull()
     helper.setFocusSelected(false)
     scene.updateMatrixWorld(true)
     expect(helper.pickJoint(rayAt('LeftHandIndex3'))?.name).toBe('LeftHandIndex3')
-    jointBones!.forEach((bone, i) => expect(instanceScale(jointMesh!, i).x, bone.name).toBeGreaterThan(0))
+    expect(shownJoints(helper).length).toBe(internals(helper).jointBones!.length)
+  })
+
+  it('몸 관절은 기본 시작 관절(hips 직전)부터, 시작 관절을 바꾸면 보이는 줄도 따라간다', () => {
+    const { helper, scene } = setup()
+    helper.setHighlightBone('LeftHand')
+    helper.setFocusSelected(true)
+    scene.updateMatrixWorld(true)
+    expect(shownJoints(helper)).toEqual(['LeftArm', 'LeftForeArm', 'LeftHand', 'LeftShoulder', 'Spine'])
+    helper.setIKRoot('LeftArm')
+    scene.updateMatrixWorld(true)
+    expect(shownJoints(helper)).toEqual(['LeftArm', 'LeftForeArm', 'LeftHand'])
   })
 
   it('켜도 고른 관절이 없으면 모두 보인다', () => {

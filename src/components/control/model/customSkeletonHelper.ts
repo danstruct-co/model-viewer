@@ -223,7 +223,7 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
   private fingerJointSet = new Set<Object3D>()
   /** 손가락 관절 제약 축(본별) — 받은 손가락만 굽힘 0~90°·1마디 벌림 한계. 없으면 손가락은 제약 없이 돈다 */
   private fingerLimits = new Map<Object3D, SkeletonFingerLimit>()
-  /** [선택된 관절만 보기] — 켜면 고른 관절과 그 위 조상 줄만 관절 구·뼈가 보이고 고를 수 있다 */
+  /** [선택된 관절만 보기] — 켜면 시작 관절부터 고른 관절까지만 관절 구·뼈가 보이고 고를 수 있다 */
   private focusSelected = false
   /** 회전 드래그 중인 손가락 관절의 hinge 상태 — 회전도 굽힘 범위 안으로 */
   private rotateLimit?: HingeState
@@ -474,19 +474,17 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
     }
   }
 
-  /** [선택된 관절만 보기] (achid-web-front#2171) — 켜면 고른 관절과 그 위 조상 줄(하이어라키 루트까지)만 관절 구·뼈를 그리고 고를 수 있다.
-   *  자식(아래) 관절은 안 그린다. 고른 관절이 없으면 전부 */
+  /** [선택된 관절만 보기] (achid-web-front#2171) — 켜면 시작 관절(IK 체인 루트)부터 고른 관절까지만 관절 구·뼈를 그리고 고를 수 있다.
+   *  자식과 시작 관절 위 조상은 안 그린다. 시작 관절을 바꾸면 따라간다. 고른 관절이 없으면 전부 */
   setFocusSelected(on: boolean) {
     this.focusSelected = on
     this.hoverIndex = null
   }
 
-  /** 선택만 보기의 관절(고른 관절 + 하이어라키 루트까지 조상) — 꺼져 있거나 고른 관절이 없으면 null(전부) */
+  /** 선택만 보기의 관절(고른 관절 + IK 체인 = 시작 관절까지) — 꺼져 있거나 고른 관절이 없으면 null(전부) */
   private focusLine(): Set<Object3D> | null {
     if (!this.focusSelected || !this.highlightBone) return null
-    const line = new Set<Object3D>()
-    for (let o: Object3D | null = this.highlightBone; o; o = o.parent) line.add(o)
-    return line
+    return new Set<Object3D>([this.highlightBone, ...this.ikChain])
   }
 
   setFingerJoints(on: boolean) {
@@ -1416,7 +1414,7 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
     // 롤(축 회전)은 방향만으로는 정의 불가 — setFromUnitVectors 는 하향 본(허벅지)에서 180°
     // 특이점 근처라 프레임마다 빙빙 돈다(종원 제보 2026-09-08). 부모 관절 world 회전의 X축을
     // 롤 기준으로 삼아 안정 프레임을 만든다(부모가 트위스트하면 본도 따라 도는 Blender 감).
-    // 선택만 보기 — 조상 줄 밖 관절 구·뼈는 크기 0 (achid-web-front#2171)
+    // 선택만 보기 — 시작 관절~고른 관절 밖 관절 구·뼈는 크기 0 (achid-web-front#2171)
     const focus = this.focusLine()
     if (this.boneMesh) {
       let sumLen = 0
