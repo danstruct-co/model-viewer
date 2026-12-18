@@ -15,6 +15,8 @@ export default class CameraControl {
   private coreNode?: Object3D
   /** 따라가기 멈춤 — 카메라 타깃을 바꿔 컨트롤이 새로 생겨도 유지 (종원 2026-09-15) */
   private followPaused = false
+  /** 풀 때 따라잡기 — 멈춤과 같이 유지 */
+  private followCatchUp = false
 
   constructor(params: CameraControlParams) {
     this.params = params
@@ -63,13 +65,13 @@ export default class CameraControl {
   setTargetType(type: CameraTarget, keepCamera = false) {
     this.control?.dispose()
     this.control = cameraTargets[type]({ ...this.params, coreNode: this.coreNode })
-    this.control.setFollowPaused?.(this.followPaused)
+    this.control.setFollowPaused?.(this.followPaused, this.followCatchUp)
     // cameraTarget(현재 상태)은 즉시 반영 — setTimeout 안에서 갱신하면 전환 직후
     // 상태를 읽는 소비자(패널 토글 라이브 표시 등)가 이전 값을 본다
     this.currentTarget = type
     if (keepCamera) {
       // 드래그로 follow 를 끄는 전환 등 — 리셋 스냅 없이 현재 카메라 그대로 이어간다
-      ;(this.control as { skipInitialReset?: () => void }).skipInitialReset?.()
+      this.control.skipInitialReset?.()
       return
     }
     setTimeout(() => {
@@ -108,9 +110,10 @@ export default class CameraControl {
 
   /** 캐릭터 따라가기 멈춤 (종원 2026-09-15 루트 편집) — 루트를 옮겨도 카메라가 안 따라가 바닥 위 이동이 보이고, 기즈모 드래그 중
    *  카메라가 같이 움직여 드래그가 어긋나는 것도 막는다 */
-  setFollowPaused(paused: boolean) {
+  setFollowPaused(paused: boolean, catchUp = false) {
     this.followPaused = paused
-    this.control?.setFollowPaused?.(paused)
+    this.followCatchUp = catchUp
+    this.control?.setFollowPaused?.(paused, catchUp)
   }
 
   /** 리셋 카메라 구도의 기준점 — 축 기즈모 등 외부 피벗 소비자용 (follow/free 리셋과 동일 정의) */
