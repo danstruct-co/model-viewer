@@ -71,7 +71,7 @@ export default class CameraControl {
     this.currentTarget = type
     if (keepCamera) {
       // 드래그로 follow 를 끄는 전환 등 — 리셋 스냅 없이 현재 카메라 그대로 이어간다
-      ;(this.control as { skipInitialReset?: () => void }).skipInitialReset?.()
+      this.control.skipInitialReset?.()
       return
     }
     setTimeout(() => {
