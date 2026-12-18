@@ -15,8 +15,10 @@ export type CameraControlAction = {
   resetPosition: () => void
   onStartControl: () => void
   onEndControl: () => void
-  /** 캐릭터 따라가기 멈춤 — follow 카메라만 (종원 2026-09-15 루트 편집) */
-  setFollowPaused?: (paused: boolean) => void
+  /** 캐릭터 따라가기 멈춤 — follow 카메라만 (종원 2026-09-15 루트 편집). catchUp = 풀 때 멈춘 동안 캐릭터가 옮겨 간 만큼 따라잡기(기본 끔 — 버림) */
+  setFollowPaused?: (paused: boolean, catchUp?: boolean) => void
+  /** 지금 카메라 그대로 시작 — setTargetType(type, keepCamera) 가 부른다(구도 초기화 대신) */
+  skipInitialReset?: () => void
   coreNode?: Object3D
 }
 
