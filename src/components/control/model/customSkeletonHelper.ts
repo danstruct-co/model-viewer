@@ -1306,7 +1306,7 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
    *  닿지 않는 거리면 다리를 곧게 편 채 발 쪽을 향한다. moving = 지금 끄는 관절 — 그 발(또는 발가락)을 직접 끄는 다리만 건너뛴다 */
   private applyFootLock(moving?: Bone) {
     for (const lock of this.footLockRef) {
-      if (moving && (moving === lock.foot || moving.parent === lock.foot)) continue
+      if (moving && (moving === lock.foot || this.bodyParentOf(moving) === lock.foot)) continue
       const { foot, knee, thigh } = lock
       thigh.updateWorldMatrix(true, true)
       const h = _flH.setFromMatrixPosition(thigh.matrixWorld)
