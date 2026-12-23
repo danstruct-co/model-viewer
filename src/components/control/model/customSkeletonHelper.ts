@@ -17,6 +17,7 @@ import {
   Float32BufferAttribute,
   InstancedMesh,
   Matrix4,
+  Mesh,
   MeshBasicMaterial,
   MeshLambertMaterial,
   Object3D,
@@ -293,7 +294,7 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
   private ikSuspended = false // true 면 updateIKHold 스킵 — 타겟 보존한 채 커밋(원본) 포즈 표시 (종원 2026-09-10 편집 범위 선택)
 
   constructor(root: Object3D, filter?: SkeletonBoneFilter) {
-    restoreBoneFlags(root)
+    restoreBoneFlags(root, filter?.hips)
     super(root)
     if (filter?.body?.length) {
       // GLTFLoader 는 노드명을 PropertyBinding.sanitizeNodeName 으로 정규화한다
@@ -1586,7 +1587,9 @@ function toNameSet(names: string[]) {
   return set
 }
 
-function restoreBoneFlags(root: Object3D) {
+/** hips = 본매칭의 엉덩이 — 스킨에 안 묶였어도, 맨 위에 있거나 자식 본이 하나여도 묶음이 아니라 본으로 본다(Rigify·바이패드, achid-web-front#2459).
+ *  전엔 아래 3 에서 걸러져 스튜디오의 전체 편집이 비었다. 같은 이름이 여럿이면 이미 본인 것이 먼저다 */
+function restoreBoneFlags(root: Object3D, hips?: string) {
   const boneSet = new Set<Object3D>()
 
   // 1. SkinnedMesh의 skeleton.bones에서 시드 수집
@@ -1633,6 +1636,13 @@ function restoreBoneFlags(root: Object3D) {
         }
       }
     })
+  }
+
+  if (hips) {
+    const names = toNameSet([hips])
+    const named: Object3D[] = []
+    root.traverse((node) => names.has(node.name) && !(node as Mesh).isMesh && named.push(node))
+    if (named.length > 0 && !named.some((node) => (node as Bone).isBone || boneSet.has(node))) boneSet.add(named[0])
   }
 
   boneSet.forEach((node) => {
