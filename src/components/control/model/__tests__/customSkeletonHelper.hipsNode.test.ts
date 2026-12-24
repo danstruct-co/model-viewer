@@ -180,10 +180,52 @@ describe('CustomSkeletonHelper — 엉덩이 이름이 겹칠 때 (#2459)', () =
     expect((twin as unknown as Bone).isBone).toBeUndefined()
   })
 
+  // 스킨에 묶여 이미 본이지만 자식 본이 하나라 묶음으로 걸러진 것 / 스킨에는 안 묶였고 본들 사이에 있어 본이 될 것
+  it.each<[string, boolean, Shape]>([
+    ['스킨에 묶인 본', true, { pelvis: true }],
+    ['본들 위의 노드', false, { above: ['Armature'] }],
+  ])('이미 본으로 볼 것이 있으면 먼저 나온 같은 이름을 본으로 만들지 않는다 — %s', (_case, hipsIsBone, shape) => {
+    const { root } = makeRig(hipsIsBone, shape)
+    const twin = Object.assign(new Object3D(), { name: 'main_rig' })
+    root.children.unshift(twin)
+    twin.parent = root
+    new CustomSkeletonHelper(root, FILTER)
+    expect((twin as unknown as Bone).isBone).toBeUndefined()
+  })
+
   it('같은 이름이 메시뿐이면 엉덩이로 보지 않는다', () => {
     const { root, nodes } = makeRig(false, {})
     nodes.main_rig.name = 'other'
     root.add(Object.assign(new Mesh(new BufferGeometry()), { name: 'main_rig' }))
     expect(new CustomSkeletonHelper(root, FILTER).getHipsNode()).toBeUndefined()
+  })
+})
+
+describe.each(SHAPES)('CustomSkeletonHelper — 엉덩이를 못 잡던 때 저장한 포즈 (%s)', (_name, shape) => {
+  /** 그때의 뷰어 — 관절 목록에 엉덩이가 없다 */
+  function openOld() {
+    const rig = makeRig(false, shape)
+    const helper = new CustomSkeletonHelper(rig.root, { ...FILTER, body: JOINTS.slice(1), hips: undefined })
+    rig.root.add(helper)
+    return { ...rig, helper, inside: helper as unknown as Internals }
+  }
+
+  it('저장한 자세가 그대로 걸리고 엉덩이는 지금 자리에 있다', () => {
+    const old = openOld()
+    old.nodes.Spine.rotation.z = 0.7
+    old.nodes.RightLeg.rotation.x = 1.1
+    old.root.updateMatrixWorld(true)
+    const saved = old.inside.capturePose()
+    const now = open(false, shape)
+    expect(saved.length).toBe(now.inside.capturePose().length - 7)
+    now.helper.holdIKPose(now.helper.fillPoseHips(saved))
+    now.root.updateMatrixWorld(true)
+    const [got, want] = [at(now), at(old)]
+    for (const name of Object.keys(want)) expect(new Vector3(...got[name]).distanceTo(new Vector3(...want[name]))).toBeLessThan(1e-9)
+  })
+
+  it('지금 배열과 같은 포즈나 길이가 다른 포즈는 그대로 돌려준다', () => {
+    const { helper, inside } = open(false, shape)
+    for (const pose of [inside.capturePose(), new Float64Array(8)]) expect(helper.fillPoseHips(pose)).toBe(pose)
   })
 })

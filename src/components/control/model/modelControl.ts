@@ -496,6 +496,11 @@ export default class ModelControl {
     this.skeletonHelper?.holdIKPose(pose)
   }
 
+  /** 엉덩이를 못 잡던 때 저장한 포즈에 지금 엉덩이 값을 끼운 사본 — 끼울 것이 없으면 받은 포즈 그대로 (achid-web-front#2459) */
+  fillSkeletonPoseHips(pose: Float64Array) {
+    return this.skeletonHelper?.fillPoseHips(pose) ?? pose
+  }
+
   private removeSkeletonHelper() {
     if (this.skeletonHelper) {
       this.skeletonHelper.parent?.remove(this.skeletonHelper)

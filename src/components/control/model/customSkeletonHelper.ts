@@ -1094,6 +1094,23 @@ export default class CustomSkeletonHelper extends SkeletonHelper {
     return (this.jointBones?.length ?? 0) * 4 + (this.hipsBone ? 3 : 0)
   }
 
+  /** 엉덩이를 못 잡던 때 저장한 포즈(엉덩이 회전·위치가 없다)에 지금 엉덩이 값을 끼운다 — 그때는 엉덩이를 고칠 수 없었으니 편집도 없다.
+   *  관절 배열에서 엉덩이가 몇 번째인지는 여기만 안다. 지금 배열과 같은 포즈나 다른 캐릭터의 포즈는 그대로 돌려준다 (achid-web-front#2459) */
+  fillPoseHips(pose: Float64Array): Float64Array {
+    const hips = this.hipsBone
+    const bones = this.bodyJointBones ?? []
+    const index = hips ? bones.indexOf(hips) : -1
+    if (!hips || index < 0) return pose
+    const body = (bones.length - 1) * 4
+    if (pose.length !== body && pose.length !== body + this.fingerBones.length * 4) return pose
+    const filled = new Float64Array(pose.length + 7)
+    filled.set(pose.subarray(0, index * 4))
+    hips.quaternion.toArray(filled, index * 4)
+    filled.set(pose.subarray(index * 4), (index + 1) * 4)
+    hips.position.toArray(filled, pose.length + 4)
+    return filled
+  }
+
   private restoreIKBase() {
     if (this.ikBase) this.applyPose(this.ikBase)
   }
@@ -1588,7 +1605,7 @@ function toNameSet(names: string[]) {
 }
 
 /** hips = 본매칭의 엉덩이 — 스킨에 안 묶였어도, 맨 위에 있거나 자식 본이 하나여도 묶음이 아니라 본으로 본다(Rigify·바이패드, achid-web-front#2459).
- *  전엔 아래 3 에서 걸러져 스튜디오의 전체 편집이 비었다. 같은 이름이 여럿이면 이미 본인 것이 먼저다 */
+ *  전엔 맨 위 노드는 아래 2 에서, 자식 본이 하나인 노드는 3 에서 빠져 스튜디오의 전체 편집이 비었다. 같은 이름이 여럿이면 이미 본인 것이 먼저다 */
 function restoreBoneFlags(root: Object3D, hips?: string) {
   const boneSet = new Set<Object3D>()
 
